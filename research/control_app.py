@@ -39,7 +39,7 @@ async def monitor_releases(stop, interval=5):
             logging.getLogger(__name__).warning("Release health probe failed (%s)", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             pass
 
 
@@ -66,7 +66,7 @@ async def bootstrap_scene(stop, interval=30):
             logging.getLogger(__name__).warning("Automatic scene initialization pending (%s)", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             pass
 
 
@@ -82,7 +82,7 @@ async def monitor_situations(stop, interval=15):
             logging.getLogger(__name__).warning("Situation report collection failed (%s)", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             pass
 
 

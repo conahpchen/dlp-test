@@ -108,5 +108,5 @@ async def consume(lab_provider, stop):
             logging.getLogger(__name__).warning("Model queue unavailable (%s)", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=1)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             pass

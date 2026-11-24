@@ -83,7 +83,7 @@ async def _lifespan(_app):
                 logging.getLogger(__name__).warning("DWS publication worker failed (%s)", type(exc).__name__)
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=1)
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 pass
 
     worker = asyncio.create_task(run())

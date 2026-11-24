@@ -39,7 +39,7 @@ def check_session(db, run, session):
     return db.execute(
         "SELECT 1 FROM canary_credentials c JOIN lure_response_receipts r "
         "ON r.token_hash=c.credential_id WHERE c.deployment_id=? AND c.source_session=? "
-        "AND c.expires_at>unixepoch() AND c.revoked_at IS NULL LIMIT 1", (run, session)
+        "AND c.expires_at>CAST(strftime('%s','now') AS INTEGER) AND c.revoked_at IS NULL LIMIT 1", (run, session)
     ).fetchone()
 
 

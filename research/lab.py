@@ -148,7 +148,7 @@ class ResearchLab:
         ).fetchall()
         for run, session, resource, token, version in legacy:
             credential_id = hashlib.sha256(token.encode()).hexdigest()
-            receipt = db.execute("SELECT unixepoch(sent_at) FROM lure_response_receipts WHERE token_hash=?",
+            receipt = db.execute("SELECT CAST(strftime('%s',sent_at) AS INTEGER) FROM lure_response_receipts WHERE token_hash=?",
                                  (credential_id,)).fetchone()
             start = receipt[0] if receipt and receipt[0] is not None else int(time())
             db.execute('INSERT OR IGNORE INTO canary_credentials VALUES (?,?,?,?,?,?,?,?,NULL)',

@@ -19,7 +19,7 @@ from . import invariants as inv
 # timeline 是审计日志不是世界扩张，不占预算（否则每条事件都会烧掉预算额度）。
 BUDGET_CLASSES = frozenset({"host", "identity", "credential", "data", "relation", "object"})
 MAX_SESSION_NEW_ENTITIES = 12
-MAX_WORLD_NODES = 200
+MAX_WORLD_NODES = 600
 MAX_SESSION_TOKENS = 40_000          # M0 无 LLM：恒 0，占位保持记账接口
 
 SEED_VERSION = 1                     # 初始事实的 world_version

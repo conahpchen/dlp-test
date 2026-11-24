@@ -40,7 +40,7 @@ class Model:
 
     def choose(self, messages):
         payload = {'model': self.name, 'messages': messages, 'temperature': 0,
-                   'max_tokens': 6000, 'response_format': {'type': 'json_object'}}
+                   'max_tokens': 32000, 'response_format': {'type': 'json_object'}}
         if urlsplit(self.base).hostname == 'api.deepseek.com':
             payload['thinking'] = {'type': 'disabled'}
         prompt_bytes = len(json.dumps(messages, ensure_ascii=False).encode())
