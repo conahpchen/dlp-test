@@ -42,8 +42,8 @@ class Model:
             raise ValueError('RESEARCH_MODEL_BASE_URL must be an HTTPS API base URL without credentials/query')
         if not self.name or not self.key:
             raise ValueError('Set RESEARCH_MODEL and RESEARCH_MODEL_API_KEY securely')
-        if not 1 <= self.read_timeout <= 180:
-            raise ValueError('Set RESEARCH_MODEL_TIMEOUT_SECONDS between 1 and 180')
+        if not 1 <= self.read_timeout <= 600:
+            raise ValueError('Set RESEARCH_MODEL_TIMEOUT_SECONDS between 1 and 600')
 
         account = hashlib.sha256(self.key.encode()).hexdigest()
         self.budget = budget if budget is not None else _budget(str(budget_path()), self.base, self.name, account)
