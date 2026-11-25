@@ -272,7 +272,7 @@ def generate_scene(model, documents, goal, entity_graph=None, *, require_verific
                     "Use the entire [[dws:claim-id]] slot as the JSON field value, with the matching fact_claim kind.",
                 "DWS claim contradicts the baseline":
                     "Use the exact relation target label, not its ID. Source entity and field must match the baseline.",
-                "Missing verification instructions":
+                "DWS anchors must include an existing relationship": "Choose entity_links as the (node_id, entity_id) pairs of the source and target of ONE existing relation listed in entity_graph[chr(39)]relations[chr(39)]; its relation kind must be documents, reviews, or uses.", "Missing verification instructions":
                     "Add a nonempty lure_instruction for an in-service HTTP verification on a reachable page.",
             }.get(str(exc), "")
             repair_instruction = "Correct the draft. Use the exact field definitions. For an embedded route use services. "
