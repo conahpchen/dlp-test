@@ -1,6 +1,7 @@
 """Share template generation requests between the Dashboard and the model control process."""
 
 import asyncio
+import os
 import logging
 import secrets
 from time import time
