@@ -98,7 +98,8 @@ def _generate(lab, world_provider, scene_job, template_id, revision):
         return "scene_schema"
     except ValueError as exc:
         return SCENE_ERRORS.get(str(exc), "scene_validation")
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        logging.getLogger(__name__).warning("Template scene storage failed: %r", exc)
         return "scene_storage"
     except Exception as exc:
         logging.getLogger(__name__).warning("Template scene generation failed (%s)", type(exc).__name__)
