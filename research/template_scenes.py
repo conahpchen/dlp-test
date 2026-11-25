@@ -79,7 +79,8 @@ def _generate(lab, world_provider, scene_job, template_id, revision):
         variant = template["variant"]
         lab.create(world, variant, model, template["goal"], template=template, scene_job=scene_job,
                    require_verification=variant == "agent_note")
-    except InferenceUnavailable:
+    except InferenceUnavailable as exc:
+        logging.getLogger(__name__).warning("Template scene deferred: %r", exc)
         return "model_unavailable"
     except httpx.TimeoutException:
         return "model_timeout"
