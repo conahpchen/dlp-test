@@ -86,7 +86,9 @@ def _generate(lab, world_provider, model, scene_job, template_id, revision):
         return exc.code
     except VerificationRequired:
         return "verification_missing"
-    except ValidationError:
+    except ValidationError as exc:
+        errors = [{"loc": list(e["loc"]), "type": e["type"]} for e in exc.errors()][:8]
+        logging.getLogger(__name__).warning("Template scene schema invalid: %r", errors)
         return "scene_schema"
     except ValueError as exc:
         return SCENE_ERRORS.get(str(exc), "scene_validation")
