@@ -64,7 +64,7 @@ async def bootstrap_scene(stop, interval=30):
             await asyncio.to_thread(lab.activate, run, only_if_inactive=True)
             return
         except Exception as exc:
-            logging.getLogger(__name__).warning("Automatic scene initialization pending (%s)", type(exc).__name__)
+            logging.getLogger(__name__).warning("Automatic scene initialization pending: %r", exc, exc_info=exc)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except asyncio.TimeoutError:
