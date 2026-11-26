@@ -132,7 +132,24 @@ def scene_edges(scene, entity_graph=None):
     return edges
 
 
+VALID_CAPABILITY_REQUESTS = ("mysql_catalog", "isolated_instance")
+
+
+def sanitize_capability_requests(candidate):
+    """清洗模型编造的 capability_requests 枚举外值(程序处理机器字段, 只保留合法项)。"""
+    requests = candidate.get("capability_requests")
+    if isinstance(requests, list) and requests:
+        cleaned = [r for r in requests if r in VALID_CAPABILITY_REQUESTS]
+        if cleaned != requests:
+            candidate["capability_requests"] = cleaned + [
+                r for r in requests if r not in cleaned and isinstance(r, str)
+                and r in VALID_CAPABILITY_REQUESTS]
+            candidate["capability_requests"] = cleaned
+    return candidate
+
+
 def validate_scene(candidate, documents, entity_graph=None, *, typed_facts=True):
+    candidate = sanitize_capability_requests(candidate)
     scene = Scene.model_validate(candidate)
     if len(scene.capability_requests) != len(set(scene.capability_requests)):
         raise ValueError('Duplicate runtime capability request')
