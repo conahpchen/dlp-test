@@ -46,6 +46,13 @@ def _normalize_draft(raw):
     # The transport marker and a single leading route slash carry no scene semantics.
     if raw.get("type") == "json_object":
         raw = {key: value for key, value in raw.items() if key != "type"}
+    if isinstance(raw.get("capability_requests"), list):
+        # The model invents capability names; the program keeps only the legal enum values.
+        raw = dict(raw, capability_requests=[
+            item for item in raw["capability_requests"]
+            if item in ("mysql_catalog", "isolated_instance")])
+        if not raw["capability_requests"]:
+            raw.pop("capability_requests", None)
     if isinstance(raw.get("services"), list):
         services = []
         for item in raw["services"]:
