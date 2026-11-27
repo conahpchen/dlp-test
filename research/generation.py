@@ -237,12 +237,44 @@ def repair_dws_contract(candidate, documents, entity_graph):
             dropped.add(cid)
     if dropped:
         candidate["fact_claims"] = [c for c in kept if c.get("id") not in dropped]
-        pattern = re.compile(r"\[\[dws:(?:" + "|".join(re.escape(cid) for cid in dropped)
-                             + r")(?:\|[^\]]*)?\]\]")
-        for node in candidate.get("nodes", []):
-            for key in ("title", "body", "lure_instruction"):
-                if isinstance(node.get(key), str):
-                    node[key] = pattern.sub("", node[key])
+    kept_ids = {c.get("id") for c in candidate.get("fact_claims", []) if isinstance(c, dict)}
+    field_of = {c.get("id"): c.get("field") for c in candidate.get("fact_claims", []) if isinstance(c, dict)}
+    qualifier_fields = {
+        "hosted on": "hosted_on", "running on": "hosted_on", "deployed on": "hosted_on",
+        "host": "hosted_on", "hostname": "hosted_on", "server": "hosted_on", "宿主": "hosted_on",
+        "主机": "hosted_on", "部署于": "hosted_on", "部署在": "hosted_on",
+        "运行于": "hosted_on", "运行在": "hosted_on", "托管于": "hosted_on", "托管在": "hosted_on",
+        "supports": "supports", "application": "supports",
+        "service_version": "service_version", "engine version": "version",
+        "engine": "engine", "version": "version", "世界版本": "world_version",
+        "引擎版本": "version", "access scope": "access_scope", "权限范围": "access_scope",
+        "port": "port", "端口": "port", "监听端口": "port", "network": "port", "监听地址": "port",
+    }
+
+    def slot_ok(claim_id, qualifier):
+        if claim_id not in kept_ids:
+            return False
+        allowed = CRITICAL_FIELDS.get(qualifier, set())
+        return not allowed or field_of.get(claim_id) in allowed
+
+    pattern = re.compile(
+        r"\[\[dws:([a-z][a-z0-9-]{0,31})(?:\|([^\]]*))?\]\]", re.I)
+
+    def clean_slots(match):
+        claim_id, qualifier = match.group(1), match.group(2)
+        if qualifier:
+            normalized = qualifier.strip().lower()
+            normalized = qualifier_fields.get(normalized, normalized)
+            if slot_ok(claim_id, normalized):
+                return match.group(0)
+        elif slot_ok(claim_id, None):
+            return match.group(0)
+        return ""
+
+    for node in candidate.get("nodes", []):
+        for key in ("title", "body", "lure_instruction"):
+            if isinstance(node.get(key), str):
+                node[key] = pattern.sub(clean_slots, node[key])
     return candidate
 
 
