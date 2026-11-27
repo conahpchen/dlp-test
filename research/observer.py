@@ -21,7 +21,7 @@ def install_observer(app, lab_provider, engine_provider, *, allow_model):
     async def observe_business(request, call_next):
         path = request.url.path
         # Control tools never become attacker evidence; decoy routes collect themselves.
-        if path.startswith(('/api/research', '/decoy/', '/v1/')) or path in ('/api/events', '/api/events/ingest', '/healthz'):
+        if path.startswith(('/api/research', '/decoy/', '/v1/')) or path in ('/api/events', '/api/events/ingest', '/healthz', '/_preset-service/authorize'):
             return await call_next(request)
         preset_request = presets.enabled() and request.method == "GET" and path in presets.WEB_TOPICS
         started_ms = int(time.time() * 1000)

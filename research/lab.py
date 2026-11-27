@@ -146,6 +146,10 @@ class ResearchLab:
             from research.presets import SCHEMA as preset_schema
 
             db.execute(preset_schema)
+            from research.warm_pool import SCHEMA as pool_schema
+
+            for statement in pool_schema:
+                db.execute(statement)
             protocol_columns = {row[1] for row in db.execute("PRAGMA table_info(protocol_decoys)")}
             if "world_version" not in protocol_columns:
                 db.execute("ALTER TABLE protocol_decoys ADD COLUMN world_version INTEGER")

@@ -39,6 +39,18 @@ docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml ps
 
 访客查看预置内容后继续探索，且自动适配已启用时，系统才将有明确后续行为的会话交给 AI。Web 的在线生成依赖已有可适配场景。SSH 调用使用已投放文件的 DWS 版本，生成结果经现有发布校验后作为新文件提供。模型不可用时预置投放仍可用。Dashboard 的「部署与运行」显示最近 24 小时的投放、读取、继续探索、AI 排队和平均投放耗时。
 
+### 独立 HTTP 蜜罐预热池
+
+需要在预置资料中提供独立的 HTTP 复核服务时，追加本地实例池配置。
+
+```bash
+docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml -f deploy/docker/compose.warm-http.yaml up --build --wait
+```
+
+两个实例启动时已预热。访客先打开自己的预置资料，再点击「查看复核查询服务」时才按会话分配实例，租约最多 120 秒。查询服务使用同一份资料和同一 DWS 版本。池满时返回原资料。单个实例请求失败时，网关返回原资料并短暂隔离故障实例。已确认就绪的空闲实例会重新参与分配。
+
+实例位于独立的内部网络，不发布宿主机端口。入口网关验证素材与会话的归属关系，各实例只接收本次请求所需的只读投影，保留各自的健康戳。Dashboard 的「部署与运行」展示可分配、已租用、回退和失败记录。此配置适用于单机 Docker Compose 的 HTTP 池。
+
 ## 3. 验收
 
 1. 用浏览器打开访客首页和 Dashboard，并确认 Dashboard 会要求登录。

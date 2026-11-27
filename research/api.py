@@ -208,6 +208,21 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
 
     install_registration(app, current_lab)
 
+    @app.get("/_preset-service/authorize")
+    def authorize_preset_service(request: Request):
+        from research import presets, warm_pool
+
+        identifier = warm_pool.original_request(request.headers.get("x-honeynet-warm-uri", ""))
+        if not presets.enabled() or not warm_pool.enabled() or identifier is None:
+            return JSONResponse({"error": "接口不存在"}, status_code=403)
+        grant = warm_pool.grant(current_lab(), identifier, request.cookies.get("research_session", ""))
+        if grant is None:
+            return JSONResponse({"error": "接口不存在"}, status_code=403)
+        headers = {}
+        if grant:
+            headers = {"X-Honeynet-Warm-Slot": grant["slot"], "X-Honeynet-Warm-Projection": grant["projection"]}
+        return JSONResponse({}, headers=headers)
+
     @app.api_route('/decoy/{run_id}/{resource:path}', methods=['GET', 'POST'])
     async def decoy(run_id: str, resource: str, request: Request):
         from audit.flow_evidence import observe_http
@@ -223,13 +238,21 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
         session = request.cookies.get('research_session', '')
         if not re.fullmatch('[a-f0-9]{32}', session):
             session = secrets.token_hex(16)
-        if resource == "preset":
-            from research import presets
+        if resource in {"preset", "preset-service"}:
+            from research import presets, warm_pool
             from research.render import html_response
 
             headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-            body = (await run_in_threadpool(presets.open_web, current_lab(), run_id, session)
-                    if presets.enabled() and request.method == "GET" else None)
+            body = None
+            if presets.enabled() and request.method == "GET":
+                if resource == "preset":
+                    body = await run_in_threadpool(presets.open_web, current_lab(), run_id, session)
+                    if body is not None and warm_pool.enabled():
+                        body.setdefault("links", []).append({"title": "查看复核查询服务",
+                                                             "href": f"/decoy/{run_id}/preset-service"})
+                elif warm_pool.enabled():
+                    body = await run_in_threadpool(warm_pool.fallback, current_lab(), run_id, session,
+                                                   request.headers.get("x-honeynet-warm-failed", ""))
             if body is None:
                 return JSONResponse({"error": "接口不存在"}, status_code=404, headers=headers)
             if "text/html" in request.headers.get("accept", ""):
