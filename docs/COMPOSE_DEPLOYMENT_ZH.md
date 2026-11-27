@@ -51,6 +51,26 @@ docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml -f de
 
 实例位于独立的内部网络，不发布宿主机端口。入口网关验证素材与会话的归属关系，各实例只接收本次请求所需的只读投影，保留各自的健康戳。Dashboard 的「部署与运行」展示可分配、已租用、回退和失败记录。此配置适用于单机 Docker Compose 的 HTTP 池。
 
+### MySQL 预置复核表和预热容器
+
+开启预置投放后，使用已有的合成目录账号，在**同一条 MySQL 连接**上查看库目录、查看表清单，再查询复核表。
+
+```sql
+SELECT name, engine FROM collab_core.catalog;
+SHOW TABLES FROM collab_core;
+SELECT subject, note, world_version FROM collab_core.reference_maintenance;
+```
+
+首两种查询触发预置复核表。客户端可以立即读取固定到该连接 DWS 版本的记录。读完再执行目录或表清单查询，且自动生成已启用时，才为该连接排队一次 AI 任务。通过 DWS 校验并发布的内容作为同一表的后续记录提供。
+
+通过附加配置启动两个预热工作容器，复核表首次被读取时才租用空闲容器。租约最长 120 秒，断开连接时会主动释放。池满、工作容器退出或请求超过约 800 毫秒时，MySQL 入口返回同一份预置记录。工作容器没有网络，只挂自己的投影目录。客户端始终连接现有的 MySQL 入口。
+
+```bash
+docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml -f deploy/docker/compose.warm-mysql.yaml up --build --wait
+```
+
+可同时追加 `-f deploy/docker/compose.warm-http.yaml` 开启 HTTP 实例池。Dashboard 的「部署与运行」分别显示两种池的就绪数、占用数和回退数，MySQL 面板还显示工作容器实际完成的复核查询次数。
+
 ## 3. 验收
 
 1. 用浏览器打开访客首页和 Dashboard，并确认 Dashboard 会要求登录。

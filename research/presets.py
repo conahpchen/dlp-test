@@ -170,6 +170,42 @@ def record_ssh(lab, record, *, generate):
                 db.execute("UPDATE preset_sessions SET queued_ms=? WHERE entry='ssh' AND session_key=?", (now, key))
 
 
+def offer_mysql(lab, session, subject, version, started_ms):
+    now = _now()
+    with lab.connect() as db:
+        if not _has_capacity(db, now):
+            return False
+        db.execute("INSERT OR IGNORE INTO preset_sessions(entry,session_key,topic,world_version,"
+                   "written_ms,offered_ms,latency_ms,content) VALUES ('mysql',?,'database',?,?,?,?,?)",
+                   (_key(session), version, now, now, max(0, now - started_ms), subject))
+    return True
+
+
+def open_mysql(lab, session):
+    with lab.connect() as db:
+        db.execute("UPDATE preset_sessions SET opened_ms=COALESCE(opened_ms,?) "
+                   "WHERE entry='mysql' AND session_key=?", (_now(), _key(session)))
+
+
+def continue_mysql(lab, session, activity, *, generate, base_version):
+    now = _now()
+    key = _key(session)
+    with lab.connect() as db:
+        row = db.execute("SELECT queued_ms FROM preset_sessions "
+                         "WHERE entry='mysql' AND session_key=? AND opened_ms IS NOT NULL "
+                         "AND written_ms>?", (key, now - SESSION_MS)).fetchone()
+        if row is None:
+            return
+        (queued,) = row
+        db.execute("UPDATE preset_sessions SET continued_ms=COALESCE(continued_ms,?) "
+                   "WHERE entry='mysql' AND session_key=?", (now, key))
+        if generate and queued is None:
+            from research.protocol_decoys import observe_locked
+
+            if observe_locked(db, "mysql", session, activity, world_version=base_version):
+                db.execute("UPDATE preset_sessions SET queued_ms=? WHERE entry='mysql' AND session_key=?", (now, key))
+
+
 def metrics(lab):
     now = _now()
     with lab.connect(write=False) as db:

@@ -141,7 +141,7 @@ def process_one(lab, model):
             plan = dict(engine.world.meta)
             if bound_version is not None:
                 if not 1 <= bound_version <= plan["world_version"]:
-                    raise ValueError("SSH session DWS version unavailable")
+                    raise ValueError("Protocol session DWS version unavailable")
                 plan["world_version"] = bound_version
             context["entity_graph"] = protocol_graph(engine.world, plan["world_version"], entry)
         raw = model.choose([
