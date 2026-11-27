@@ -53,6 +53,10 @@ def _normalize_draft(raw):
             if item in ("mysql_catalog", "isolated_instance")])
         if not raw["capability_requests"]:
             raw.pop("capability_requests", None)
+    # entity_links/fact_claims are server-owned DWS metadata: the program assigns them
+    # from the anchored snapshot after the draft, so drop anything the model supplied.
+    raw.pop("entity_links", None)
+    raw.pop("fact_claims", None)
     if isinstance(raw.get("services"), list):
         services = []
         for item in raw["services"]:
