@@ -91,6 +91,7 @@ def _generate(lab, world_provider, model, scene_job, template_id, revision):
         logging.getLogger(__name__).warning("Template scene schema invalid: %r", errors)
         return "scene_schema"
     except ValueError as exc:
+        logging.getLogger(__name__).warning("Template scene validation error: %s", str(exc)[:200])
         return SCENE_ERRORS.get(str(exc), "scene_validation")
     except sqlite3.Error:
         return "scene_storage"

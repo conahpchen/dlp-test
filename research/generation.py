@@ -197,9 +197,60 @@ def _strip_critical_fields(value):
             _strip_critical_fields(item)
 
 
+def repair_dws_contract(candidate, documents, entity_graph):
+    """剔除无法核验的来源引用与基线冲突的事实声明, 并清理对应槽引用(程序处理机器字段)。
+    推理模型编造"历史日志"类内容时几乎必然引用不存在的原文或写错基线值;
+    校验前由程序按 validate_claims/来源核验的同规则预修。"""
+    by_fact = {d["fact_id"]: d["content"] for d in documents}
+    for node in candidate.get("nodes", []):
+        sources = node.get("sources")
+        if isinstance(sources, list) and sources:
+            node["sources"] = [s for s in sources
+                               if isinstance(s, dict) and s.get("fact_id") in by_fact
+                               and isinstance(s.get("quote"), str)
+                               and s["quote"] in by_fact[s["fact_id"]]]
+    claims = candidate.get("fact_claims")
+    if not isinstance(claims, list) or not claims:
+        return candidate
+    entities = {item["id"]: item for item in entity_graph.get("entities", [])}
+    targets = {link.get("entity_id") for link in candidate.get("entity_links", [])}
+    kept, dropped = [], set()
+    for claim in claims:
+        if not isinstance(claim, dict):
+            continue
+        cid, eid, field = claim.get("id"), claim.get("entity_id"), claim.get("field")
+        entity = entities.get(eid)
+        bad = entity is None or eid not in targets or cid in dropped
+        if not bad:
+            if field in ("hosted_on", "supports"):
+                destinations = {edge["target"] for edge in entity_graph["relations"]
+                                if edge["source"] == eid and edge["relation"] == field}
+                destination = entities.get(next(iter(destinations))) if len(destinations) == 1 else None
+                expected = destination and destination["label"]
+            elif field == "service_version":
+                expected = entity.get("service_versions", {}).get(claim.get("protocol"))
+            else:
+                expected = entity.get(field)
+            bad = expected != claim.get("value")
+        kept.append(claim)
+        if bad and cid:
+            dropped.add(cid)
+    if dropped:
+        candidate["fact_claims"] = [c for c in kept if c.get("id") not in dropped]
+        pattern = re.compile(r"\[\[dws:(?:" + "|".join(re.escape(cid) for cid in dropped)
+                             + r")(?:\|[^\]]*)?\]\]")
+        for node in candidate.get("nodes", []):
+            for key in ("title", "body", "lure_instruction"):
+                if isinstance(node.get(key), str):
+                    node[key] = pattern.sub("", node[key])
+    return candidate
+
+
 def validate_scene(candidate, documents, entity_graph=None, *, typed_facts=True):
     candidate = sanitize_capability_requests(candidate)
     candidate = scrub_infra_prose(candidate, entity_graph)
+    if entity_graph is not None:
+        candidate = repair_dws_contract(candidate, documents, entity_graph)
     scene = Scene.model_validate(candidate)
     if len(scene.capability_requests) != len(set(scene.capability_requests)):
         raise ValueError('Duplicate runtime capability request')
