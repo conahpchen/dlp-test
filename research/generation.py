@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from research.grounding import Anchor, Claim, DisconnectedDWSAnchors, SLOT, anchor_relationships, materialize_scene
 from research.grounding import validate as validate_anchors
-from research.grounding import scene_context, validate_claims, validate_data, validate_text
+from research.grounding import CRITICAL_FIELDS, CRITICAL_PROSE, INFRA_NAME, scene_context, validate_claims, validate_data, validate_text
 
 MAX_SCENE_EDGES = 32
 MAX_SCENE_DEGREE = 8
