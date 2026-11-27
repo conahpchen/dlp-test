@@ -15,7 +15,7 @@ set -- \
   -e "COWRIE_HONEYPOT_HOSTNAME=${HONEYNET_COWRIE_HOST:-web01}" \
   --mount "type=bind,source=$projection_dir,target=/projection,readonly" \
   --mount "type=bind,source=$PWD/var/cowrie-cfg,target=/cowrie/cowrie-git/etc,readonly" \
-  --mount "type=bind,source=$PWD/var/cowrie-log,target=/cowrie/cowrie-git/var/log/cowrie"
+  --mount "type=bind,source=$PWD/var/cowrie-log,target=/cowrie/cowrie-git/var/log/cowrie"   --mount "type=bind,source=$PWD/var/cowrie-keys,target=/cowrie/cowrie-git/var/lib/cowrie"
 if [ -n "${HONEYNET_EMPLOYEE_COWRIE_USERDB:-}" ]; then
   employee_userdb=$(realpath "$HONEYNET_EMPLOYEE_COWRIE_USERDB")
   [ -f "$employee_userdb" ] || exit 2
