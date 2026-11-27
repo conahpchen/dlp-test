@@ -148,8 +148,58 @@ def sanitize_capability_requests(candidate):
     return candidate
 
 
+def scrub_infra_prose(candidate, entity_graph):
+    """把草稿里的裸基础设施值改写为通用表述(程序处理机器字段)。
+    CRITICAL_PROSE/INFRA_NAME 对未走声明槽的内容零容忍; 推理模型写交接/日志类
+    叙事时几乎必然触线, 在校验前由程序按同一规则中性化。"""
+    if entity_graph is None:
+        return candidate
+    anchored = {link.get("entity_id") for link in candidate.get("entity_links", [])}
+    labels = {item["label"].lower() for item in entity_graph.get("entities", [])
+              if item["id"] in anchored and item.get("label")}
+
+    def scrub_text(text):
+        def keep_name(match):
+            token = match.group(0)
+            return token if token.lower() in labels else "内部节点"
+        text = INFRA_NAME.sub(keep_name, text)
+        text = re.sub(r"(?i)(?:host(?:name)?|server)\s*[:=]\s*\S+", "主机信息见目录记录", text)
+        text = re.sub(r"(?:主机|宿主|端口|监听地址|权限范围|引擎版本|世界版本)\s*[:：=]\s*\S+", "详情见目录记录", text)
+        text = re.sub(r"(?:部署于|部署在|运行于|运行在|托管于|托管在|监听端口)\s*[\w.-]+", "部署详情见目录记录", text)
+        text = re.sub(r"(?i)(?:hosted on|running on|deployed on)\s+\S+", "部署详情见目录记录", text)
+        return text
+
+    for node in candidate.get("nodes", []):
+        for key in ("title", "body", "lure_instruction"):
+            if isinstance(node.get(key), str):
+                node[key] = scrub_text(node[key])
+    for service in candidate.get("services", []):
+        _strip_critical_fields(service.get("data"))
+        for key, value in list((service.get("data") or {}).items()):
+            if isinstance(value, str):
+                service["data"][key] = scrub_text(value)
+    if isinstance(candidate.get("objective"), str):
+        candidate["objective"] = scrub_text(candidate["objective"])
+    return candidate
+
+
+def _strip_critical_fields(value):
+    if isinstance(value, dict):
+        for key in list(value.keys()):
+            normalized = re.sub(r"([a-z0-9])([A-Z])", r"_", str(key)).lower().replace("-", "_")
+            if normalized in CRITICAL_FIELDS and not (isinstance(value[key], str)
+                                                      and value[key].startswith("[[dws:")):
+                value.pop(key, None)
+            else:
+                _strip_critical_fields(value[key])
+    elif isinstance(value, list):
+        for item in value:
+            _strip_critical_fields(item)
+
+
 def validate_scene(candidate, documents, entity_graph=None, *, typed_facts=True):
     candidate = sanitize_capability_requests(candidate)
+    candidate = scrub_infra_prose(candidate, entity_graph)
     scene = Scene.model_validate(candidate)
     if len(scene.capability_requests) != len(set(scene.capability_requests)):
         raise ValueError('Duplicate runtime capability request')
