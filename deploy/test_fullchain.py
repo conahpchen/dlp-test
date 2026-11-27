@@ -17,15 +17,29 @@ def req(path, data=None, token=None, timeout=20):
     return json.loads(r.read().decode())
 
 def ssh_cmd(user, pwd, cmd="hostname"):
+    """Cowrie 是交互式 shell 蜜罐: 用 invoke_shell 会话执行命令(exec 请求会被直接关通道)。"""
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     c.connect("127.0.0.1", port=2222, username=user, password=pwd,
               timeout=10, allow_agent=False, look_for_keys=False)
     time.sleep(1.2)
-    _, out, _ = c.exec_command(cmd, timeout=10)
-    result = out.read().decode().strip()
-    c.close()
-    return result
+    channel = c.invoke_shell()
+    time.sleep(1.0)
+    channel.send(cmd + chr(10))
+    time.sleep(1.5)
+    output = b""
+    deadline = time.time() + 6
+    while time.time() < deadline:
+        if channel.recv_ready():
+            output += channel.recv(4096)
+            time.sleep(0.3)
+        elif output and cmd.split()[0] in output.decode(errors="ignore"):
+            break
+        else:
+            time.sleep(0.3)
+    channel.close(); c.close()
+    text = output.decode(errors="ignore")
+    return text.splitlines()[-1].strip() if text.strip() else ""
 
 STEPS = ["oa_login", "api_assets", "llm_chat", "mysql_query", "ssh_root", "ssh_employee"]
 tally = {s: [0, 0] for s in STEPS}  # [pass, total]
