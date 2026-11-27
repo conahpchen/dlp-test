@@ -33,6 +33,12 @@ docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml ps
 - **合成员工**。提供合成员工凭据、Cowrie 账号文件及已核验的 SSH 主机公钥文件，启动时追加 `-f deploy/docker/compose.employees.yaml --profile employees`。Cowrie 账号和 SSH 主机公钥文件的变量名见该配置。
 - **数据发布**。DWS 发布 worker 随 Web 容器启动。场景激活时，控制面通过内部探测服务核验访客路由，发布状态和记录可在 Dashboard 的「场景发布」查看。此 Compose 配置提供固定的访客协议入口及其内置场景能力。
 
+### 预置蜜饵
+
+基础 Compose 默认开启 `RESEARCH_PRESET_DECOYS=1`。访客在短时间内连续查看 Web 知识库、资产或数据库目录时，界面会提供当前会话可见的相关资料。在 SSH 连续查看配置或日志后，同一模拟终端可看到 `/etc/maintenance-reference.conf` 或 `/var/log/maintenance-reference.log`。预置文件和网页内容使用会话对应的 DWS 事实，并在该次投放期间保持稳定。
+
+访客查看预置内容后继续探索，且自动适配已启用时，系统才将有明确后续行为的会话交给 AI。Web 的在线生成依赖已有可适配场景。SSH 调用使用已投放文件的 DWS 版本，生成结果经现有发布校验后作为新文件提供。模型不可用时预置投放仍可用。Dashboard 的「部署与运行」显示最近 24 小时的投放、读取、继续探索、AI 排队和平均投放耗时。
+
 ## 3. 验收
 
 1. 用浏览器打开访客首页和 Dashboard，并确认 Dashboard 会要求登录。

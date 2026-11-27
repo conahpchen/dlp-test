@@ -204,7 +204,7 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
         return
     from research.observer import install_observer
 
-    install_observer(app, current_lab, allow_model=surface == 'integrated')
+    install_observer(app, current_lab, engine_provider, allow_model=surface == 'integrated')
 
     install_registration(app, current_lab)
 
@@ -223,6 +223,21 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
         session = request.cookies.get('research_session', '')
         if not re.fullmatch('[a-f0-9]{32}', session):
             session = secrets.token_hex(16)
+        if resource == "preset":
+            from research import presets
+            from research.render import html_response
+
+            headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+            body = (await run_in_threadpool(presets.open_web, current_lab(), run_id, session)
+                    if presets.enabled() and request.method == "GET" else None)
+            if body is None:
+                return JSONResponse({"error": "接口不存在"}, status_code=404, headers=headers)
+            if "text/html" in request.headers.get("accept", ""):
+                result = html_response(body)
+                result.headers.update(headers)
+                return result
+            return JSONResponse(body, headers=headers)
+
         peer = request.client.host if request.client else 'unknown'
         agent = request.headers.get('user-agent', '')[:256]
         try:
