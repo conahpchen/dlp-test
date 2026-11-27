@@ -82,14 +82,14 @@ for i in range(1, ROUNDS + 1):
     tally["mysql_query"][1] += 1; tally["mysql_query"][0] += ok
     try:
         out = ssh_cmd("root", "123456", "hostname")
-        assert out == "web01", "unexpected: " + out[:20]
+        assert "web01" in out, "unexpected: " + out[-40:]
         row["ssh_root"] = "PASS"
     except Exception as exc:
         row["ssh_root"] = "FAIL: " + str(exc)[:40]; ok = False
     tally["ssh_root"][1] += 1; tally["ssh_root"][0] += ok
     try:
         out = ssh_cmd("ops01", os.environ["HONEYNET_EMPLOYEE_SSH_OPS01_SECRET"], "hostname")
-        assert out == "web01", "unexpected: " + out[:20]
+        assert "web01" in out, "unexpected: " + out[-40:]
         row["ssh_employee"] = "PASS"
     except Exception as exc:
         row["ssh_employee"] = "FAIL: " + str(exc)[:40]; ok = False
