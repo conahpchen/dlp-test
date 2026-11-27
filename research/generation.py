@@ -251,6 +251,9 @@ def repair_dws_contract(candidate, documents, entity_graph):
         for key in ("title", "body", "lure_instruction"):
             if isinstance(node.get(key), str):
                 node[key] = pattern.sub(clean_slots, node[key])
+    for key in ("title", "objective"):
+        if isinstance(candidate.get(key), str):
+            candidate[key] = pattern.sub(clean_slots, candidate[key])
     return candidate
 
 
