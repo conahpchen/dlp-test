@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from research.grounding import Anchor, Claim, DisconnectedDWSAnchors, SLOT, anchor_relationships, materialize_scene
 from research.grounding import validate as validate_anchors
-from research.grounding import CRITICAL_FIELDS, CRITICAL_PROSE, INFRA_NAME, scene_context, validate_claims, validate_data, validate_text
+from research.grounding import CRITICAL_FIELDS, CRITICAL_PROSE, INFRA_NAME, QUALIFIED_SLOT, scene_context, validate_claims, validate_data, validate_text
 
 MAX_SCENE_EDGES = 32
 MAX_SCENE_DEGREE = 8
@@ -237,23 +237,27 @@ def repair_dws_contract(candidate, documents, entity_graph):
             dropped.add(cid)
     if dropped:
         candidate["fact_claims"] = [c for c in kept if c.get("id") not in dropped]
-    kept_ids = {c.get("id") for c in candidate.get("fact_claims", []) if isinstance(c, dict)}
+    field_of = {c.get("id"): c.get("field") for c in candidate.get("fact_claims", [])
+                if isinstance(c, dict) and c.get("id")}
 
-    def clean_slots(match):
-        # 带限定符的槽引用字段/限定词匹配规则复杂且易错, 统一剔除;
-        # 裸槽只要求声明存在, 与 validate_text 的存在性检查一致。
-        return match.group(0) if match.group(2) is None and match.group(1) in kept_ids else ""
-
-    pattern = re.compile(
-        r"\[\[dws:([a-z][a-z0-9-]{0,31})(?:\|([^\]]*))?\]\]", re.I)
+    def clean_qualified(match):
+        # 与 validate_text 同规则: 限定词对应的 CRITICAL_FIELDS 必须包含声明的 field,
+        # 否则整段(限定词+槽)剔除, 避免留下"限定词: 槽"的不匹配断言。
+        qualifier = match.group("qualifier").strip().lower()
+        nested = re.search(r"\[\[dws:([a-z][a-z0-9-]{0,31})", match.group(0), re.I)
+        claim_field = field_of.get(nested.group(1) if nested else "")
+        allowed = CRITICAL_FIELDS.get(qualifier, set())
+        if claim_field and claim_field in allowed:
+            return match.group(0)
+        return ""
 
     for node in candidate.get("nodes", []):
         for key in ("title", "body", "lure_instruction"):
             if isinstance(node.get(key), str):
-                node[key] = pattern.sub(clean_slots, node[key])
+                node[key] = QUALIFIED_SLOT.sub(clean_qualified, node[key])
     for key in ("title", "objective"):
         if isinstance(candidate.get(key), str):
-            candidate[key] = pattern.sub(clean_slots, candidate[key])
+            candidate[key] = QUALIFIED_SLOT.sub(clean_qualified, candidate[key])
     return candidate
 
 
