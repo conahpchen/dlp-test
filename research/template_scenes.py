@@ -139,19 +139,28 @@ def process_one(lab, world_provider):
                    "stage='preparing',started_at=?,updated_at=? WHERE id=?",
                    (lease, now + LEASE_SECONDS, now, now, identifier))
     job = identifier, lease
-    scene_model_name = os.environ.get("RESEARCH_SCENE_MODEL", "")
-    previous_model = os.environ.get("RESEARCH_MODEL")
-    if scene_model_name:
-        os.environ["RESEARCH_MODEL"] = scene_model_name
+    scene_overrides = {key: os.environ.get("RESEARCH_SCENE_" + suffix, "")
+                       for key, suffix in (("RESEARCH_MODEL", "MODEL"),
+                                           ("RESEARCH_MODEL_BASE_URL", "MODEL_BASE_URL"),
+                                           ("RESEARCH_MODEL_API_KEY", "MODEL_API_KEY"),
+                                           ("RESEARCH_MODEL_THINKING", "MODEL_THINKING"),
+                                           ("RESEARCH_MODEL_THINKING_FIELD", "MODEL_THINKING_FIELD"),
+                                           ("RESEARCH_MODEL_DRAFT_MAX_TOKENS", "MODEL_DRAFT_MAX_TOKENS"),
+                                           ("RESEARCH_MODEL_REVIEW_MAX_TOKENS", "MODEL_REVIEW_MAX_TOKENS"),
+                                           ("RESEARCH_MODEL_TIMEOUT_SECONDS", "MODEL_TIMEOUT_SECONDS"))}
+    scene_overrides = {key: value for key, value in scene_overrides.items() if value}
+    previous_env = {key: os.environ.get(key) for key in scene_overrides}
+    if scene_overrides:
+        os.environ.update(scene_overrides)
     try:
         try:
             model = Model()
         finally:
-            if scene_model_name:
-                if previous_model is None:
-                    os.environ.pop("RESEARCH_MODEL", None)
+            for key, previous in previous_env.items():
+                if previous is None:
+                    os.environ.pop(key, None)
                 else:
-                    os.environ["RESEARCH_MODEL"] = previous_model
+                    os.environ[key] = previous
     except ValueError:
         error = "model_unconfigured"
     else:
