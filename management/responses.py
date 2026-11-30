@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from management.layout import fragment, page
 from management.publications import json_only
+from management import split_client
+from research import split_sync
 from research.api import current_lab
 from research.responses import decide, list_requests, submit
 
@@ -37,6 +39,8 @@ def responses_router(require_response_actor):
 
     @router.get("/api/responses")
     def index(actor: str = Depends(require_response_actor)):
+        if split_sync.enabled():
+            return {"actor": actor, **split_client.operator("responses")}
         return {"actor": actor, "requests": list_requests(current_lab())}
 
     @router.post("/api/responses", status_code=201)
@@ -47,6 +51,8 @@ def responses_router(require_response_actor):
         pattern = r"[0-9a-f]{64}" if body.kind == "revoke" else r"[1-9][0-9]{0,17}"
         if not re.fullmatch(pattern, body.target):
             raise HTTPException(422, "请检查凭据标识或证据编号")
+        if split_sync.enabled():
+            return split_client.operator("response-submit", body.model_dump())
         try:
             return submit(current_lab(), **body.model_dump())
         except KeyError as exc:
@@ -60,6 +66,8 @@ def responses_router(require_response_actor):
         json_only(request)
         if actor != "reviewer":
             raise HTTPException(403, "请使用独立审核账号")
+        if split_sync.enabled():
+            return split_client.operator("response-decide", {"id": identifier, "decision": body.model_dump()})
         try:
             return decide(current_lab(), identifier, body.decision == "approve", body.reason)
         except KeyError as exc:

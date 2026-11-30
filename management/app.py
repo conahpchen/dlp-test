@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from audit.alerts import read_alerts
+from research.split_monitoring import alerts as read_alerts, snapshot as decoy_monitoring
 from audit.http_latency import samples
 from business.atomic_state import read
 from business.storage import location
@@ -97,10 +97,23 @@ def research_metrics():
 
 
 def runtime():
+    from research import split_sync
+
     checkpoint = location()
     state = read(checkpoint) if checkpoint and Path(checkpoint).is_file() else {}
     events = state.get("events", [])
-    http_samples = samples()
+    if split_sync.enabled():
+        from research.api import current_lab
+
+        lab = current_lab()
+        events_by_entry, unique_sessions = split_sync.observation_totals(lab)
+        canary = split_sync.canary_totals(lab)
+    else:
+        events_by_entry = dict(Counter(event["entry"] for event in events))
+        unique_sessions = len({(event["entry"], event["session"]) for event in events})
+        canary = research_metrics()
+    observed = decoy_monitoring()
+    http_samples = observed["latency"] if observed else samples()
     durations = sorted(duration for _, duration in http_samples)
     private = set(state.get("private_versions", ()))
     hosts = []
@@ -109,15 +122,15 @@ def runtime():
         if visible:
             hosts.append(visible["payload"])
     return {
-        "canary": research_metrics(),
+        "canary": canary,
         "model_budget_today": usage_today(),
         "world_version": state.get("meta", {}).get("world_version"),
         "projected_services": [
             {"host": host["hostname"], "protocol": service.get("proto"), "version": service.get("ver")}
             for host in hosts for service in host.get("services", ())
         ],
-        "events_by_entry": dict(Counter(event["entry"] for event in events)),
-        "unique_sessions": len({(event["entry"], event["session"]) for event in events}),
+        "events_by_entry": events_by_entry,
+        "unique_sessions": unique_sessions,
         "http_sample_count": len(durations),
         "http_status_groups": dict(Counter(status // 100 for status, _ in http_samples)),
         "http_response_p95_ms": round(durations[math.ceil(.95 * len(durations)) - 1] / 1e6, 3)
@@ -139,7 +152,7 @@ def dashboard(days: int = Query(7, ge=7, le=30)):
     hits = [canary[key] for key in ("fake_api_matches", "mysql_matches", "ssh_matches")]
     cards = "".join((
         metric("已记录会话", data["unique_sessions"] if data["world_version"] is not None else None,
-               "按快照中的入口与会话去重", "mint"),
+               "按入口与会话去重", "mint"),
         metric("HTTP 采样请求", data["http_sample_count"], "近期保留的 HTTP 样本"),
         metric("HTTP 响应 p95", data["http_response_p95_ms"], "按单请求实测样本计算", unit="ms"),
         metric("Canary 已交付", canary["http_response_sent"], "收到响应发送回执的标记", "warm"),

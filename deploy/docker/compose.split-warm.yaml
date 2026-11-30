@@ -1,0 +1,45 @@
+# Optional prewarmed workers on the decoy node only.
+services:
+  edge:
+    networks: [decoys, public-ingress, warm-http]
+  visitor:
+    environment:
+      HONEYNET_WARM_HTTP: ${HONEYNET_WARM_HTTP:-0}
+  mysql:
+    environment:
+      HONEYNET_WARM_MYSQL: ${HONEYNET_WARM_MYSQL:-0}
+    volumes:
+      - type: volume
+        source: state
+        target: /state/warm-mysql
+        volume: {subpath: warm-mysql}
+  split-api:
+    environment:
+      HONEYNET_WARM_HTTP: ${HONEYNET_WARM_HTTP:-0}
+      HONEYNET_WARM_MYSQL: ${HONEYNET_WARM_MYSQL:-0}
+    volumes:
+      - type: volume
+        source: state
+        target: /state/warm
+        read_only: true
+        volume: {subpath: warm}
+      - type: volume
+        source: state
+        target: /state/warm-mysql
+        read_only: true
+        volume: {subpath: warm-mysql}
+  warm-a:
+    extends: {file: compose.warm-http.yaml, service: warm-a}
+    profiles: [warm-http]
+  warm-b:
+    extends: {file: compose.warm-http.yaml, service: warm-b}
+    profiles: [warm-http]
+  warm-mysql-a:
+    extends: {file: compose.warm-mysql.yaml, service: warm-mysql-a}
+    profiles: [warm-mysql]
+  warm-mysql-b:
+    extends: {file: compose.warm-mysql.yaml, service: warm-mysql-b}
+    profiles: [warm-mysql]
+
+networks:
+  warm-http: {internal: true}

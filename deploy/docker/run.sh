@@ -13,12 +13,15 @@ case "${1:-}" in
     exec python -m deploy.harden.network research.warm_mysql
     ;;
   control)
+    : "${HONEYNET_CONTROL_TOKEN:?configure HONEYNET_CONTROL_TOKEN}"
     exec python -m uvicorn research.control_app:app --host 0.0.0.0 --port 8081 --no-access-log
     ;;
   dashboard)
+    : "${HONEYNET_DASHBOARD_PASSWORD:?configure HONEYNET_DASHBOARD_PASSWORD}"
     exec python -m uvicorn management.app:app --host 0.0.0.0 --port 8082 --no-access-log
     ;;
   mysql)
+    : "${HONEYNET_MYSQL_PASSWORD:?configure HONEYNET_MYSQL_PASSWORD}"
     exec python -m deploy.harden.network entries.mysql.app
     ;;
   bridge)

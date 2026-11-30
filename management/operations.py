@@ -1,12 +1,13 @@
 """Read-only deployment status, DWS changes and observed request metrics."""
 
+import json
 import math
 import os
 import socket
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
 from audit.employee_activity import recent_activity
@@ -17,6 +18,7 @@ from management.layout import esc, metric, page, table, table_tools
 from research.api import current_lab
 from research.model_budget import usage_today
 from research.presets import metrics as preset_metrics
+from research.split_monitoring import snapshot as decoy_monitoring
 from research.warm_pool import metrics as warm_metrics
 
 
@@ -48,8 +50,7 @@ def _probe(name, env, protocol, path=None):
     return result
 
 
-def _latency_windows():
-    rows = samples()
+def _latency_windows(rows):
     windows = []
     for start in range(0, len(rows), 64):
         group = rows[start:start + 64]
@@ -81,6 +82,7 @@ def _changes():
 
 
 def status():
+    edge = decoy_monitoring()
     probes = [
         ("公开 Web 与假 AI", "HONEYNET_VISITOR_PORT", "HTTP", "/healthz"),
         ("Cowrie", "HONEYNET_COWRIE_PORT", "SSH", None),
@@ -98,10 +100,14 @@ def status():
     return {"listeners": listeners, "active_run": active, "release": lab.release_status(active) if active else None,
             "generated_publications": {"pending": publications.get("pending", 0), "retrying": retrying,
                                        "failed": publications.get("failed", 0)},
-            "preset_activity": preset_metrics(lab), "warm_http_pool": warm_metrics(lab),
-            "warm_mysql_pool": warm_metrics(lab, "mysql"),
-            "employee_activity": recent_activity(os.environ.get("HONEYNET_EMPLOYEE_ACTIVITY_FILE")),
-            "release_health": lab.compensate_unready(inspect_only=True) if active else None, "latency_windows": _latency_windows(), "world_changes": _changes(), "model_budget_today": usage_today()}
+            "preset_activity": edge["presets"] if edge else preset_metrics(lab),
+            "warm_http_pool": edge["warm_http"] if edge else warm_metrics(lab),
+            "warm_mysql_pool": edge["warm_mysql"] if edge else warm_metrics(lab, "mysql"),
+            "employee_activity": (edge["employees"] if edge else
+                                  recent_activity(os.environ.get("HONEYNET_EMPLOYEE_ACTIVITY_FILE"))),
+            "release_health": lab.compensate_unready(inspect_only=True) if active else None,
+            "latency_windows": _latency_windows(edge["latency"] if edge else samples()),
+            "world_changes": _changes(), "model_budget_today": usage_today()}
 
 
 def operations_router(require_operator):
@@ -110,6 +116,19 @@ def operations_router(require_operator):
     @router.get("/api/operations")
     def data():
         return status()
+
+    @router.get("/api/operations/split-events")
+    def split_events():
+        from research import split_sync
+
+        if not split_sync.enabled():
+            raise HTTPException(404)
+        lab = current_lab()
+        split_sync.initialize(lab)
+        with lab.connect(write=False) as db:
+            total = db.execute("SELECT COUNT(*) FROM split_received").fetchone()[0]
+            recent = db.execute("SELECT payload FROM split_received ORDER BY seq DESC LIMIT 100").fetchall()
+        return {"total": total, "events": [json.loads(row[0]) for row in recent]}
 
     @router.get("/operations", response_class=HTMLResponse)
     def show():
@@ -122,6 +141,7 @@ def operations_router(require_operator):
         publications = snapshot["generated_publications"]
         health = (snapshot["release_health"] or {}).get("status")
         release_names = {"healthy": "依赖健康", "unready": "依赖异常",
+                         "awaiting_sync": "等待蜜罐主机确认",
                          "not_applicable": "暂无发布清单"}
         services = {"ssh": "SSH", "mysql": "MySQL", "llm": "模拟 AI API", "web": "OA 工单"}
         employee_status = {"completed": "已完成", "failed": "交互失败", "unconfigured": "未配置凭据"}
@@ -168,6 +188,18 @@ def operations_router(require_operator):
         <p>最近 24 小时 · 分配 {pool["assignments"]} · 回退 {pool["fallbacks"]} · 实例请求失败 {pool["backend_failures"]}
         {f' · 工作容器完成 {pool["served"]} 次查询' if "served" in pool else ""}</p></section>"""
                              for name, pool in pools if pool["enabled"])
+        from research import split_sync
+
+        split_panel = ""
+        if split_sync.enabled():
+            observed = split_events()
+            event_table = table(("采集时间", "入口", "会话", "事件", "DWS 版本"),
+                                ((row.get("observed_at"), services.get(row["entry"], row["entry"]),
+                                  row.get("session"), row["what"].get("kind"), row.get("dws_version"))
+                                 for row in observed["events"]), "尚未收到蜜罐主机的事件")
+            split_panel = f"""<section class="panel"><div class="panel-header"><div>
+            <h2>蜜罐主机事件</h2><p>已同步 {observed["total"]} 条，展示最近 100 条</p></div></div>
+            {event_table}</section>"""
         body = f"""<section class="metrics">{cards}</section>
         <section class="panel"><div class="panel-header"><div><h2>蜜罐服务</h2><p>握手或 HTTP 响应基于实际探测</p></div>
         <a href="/world">DWS 服务与关系 →</a></div><div class="service-overview">{inventory}</div></section>
@@ -182,6 +214,7 @@ def operations_router(require_operator):
         <p>最近 24 小时按会话计数。耗时从触发条件满足计到投放完成。</p></div></div>
         {preset_table}</section>
         {pool_panel}
+        {split_panel}
         <section class="panel"><div class="panel-header"><div><h2>员工 Agent 跨服务活动</h2>
         <p>记录按真实协议执行的日常任务及结果。</p></div></div>
         {table_tools("employee-rows", "搜索员工、协议或任务")}<div id="employee-rows">{employee_table}</div></section>"""

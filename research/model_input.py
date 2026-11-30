@@ -40,6 +40,8 @@ def scene_reference(what, scene):
 
 def model_event(event, plan):
     """Copy only enums, locally generated event IDs, and known scene references."""
+    if "split_observation" in event:
+        return {"event_id": event["event_id"], "what": event["split_observation"]}
     what = event["what"]
     scene = plan.get("scene") or {}
     nodes = {node["id"] for node in scene.get("nodes", ())}

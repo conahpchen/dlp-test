@@ -191,6 +191,8 @@ def live_policy(db, row, *, refresh=False):
     if row is None:
         return {}
     policy = json.loads(row[0])
+    if policy.get("split_expires") and policy["split_expires"] <= int(time()):
+        return {}
     if version := policy.get("dws_version"):
         now = int(time())
         release = db.execute("SELECT expires,status FROM generated_releases "
@@ -231,6 +233,16 @@ def graph_summary(version, *, run=None):
 
 
 def scene_summary(run, version):
+    if os.environ.get("HONEYNET_SPLIT_OUTBOX"):
+        from research.api import current_lab
+
+        with current_lab().connect(write=False) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='split_graphs'").fetchone():
+                row = db.execute("SELECT payload FROM split_graphs WHERE run=?", (run,)).fetchone()
+                if row:
+                    graph = json.loads(row[0])
+                    if graph["version"] == version:
+                        return graph
     return graph_summary(version, run=run)
 
 
