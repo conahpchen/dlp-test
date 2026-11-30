@@ -112,14 +112,14 @@ def process_one(lab, model):
     lease_until = now + max(90, getattr(model, "total_timeout", 45) + 15)
     with lab.connect() as db:
         row = db.execute(
-            "UPDATE protocol_decoys SET leased_until=? WHERE key=("
-            "SELECT key FROM protocol_decoys WHERE processed<revision AND expires>? "
-            "AND leased_until<=? ORDER BY rowid LIMIT 1) RETURNING key,entry,history,revision,expires,world_version",
-            (lease_until, now, now),
+            "SELECT key,entry,history,revision,expires,world_version FROM protocol_decoys "
+            "WHERE processed<revision AND expires>? AND leased_until<=? ORDER BY rowid LIMIT 1",
+            (now, now),
         ).fetchone()
         if not row:
             return False
         key, entry, history, revision, expires, bound_version = row
+        db.execute("UPDATE protocol_decoys SET leased_until=? WHERE key=?", (lease_until, key))
     proposal = None
     try:
         if bound_version is not None and not unified:

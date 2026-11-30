@@ -158,7 +158,7 @@ def apply_next(engine, checkpoint):
         row = db.execute("SELECT p.* FROM proposals p LEFT JOIN publication_retry r "
                          "ON r.lane='document' AND r.job=p.id "
                          "WHERE p.status IN ('approved','rollback_pending') "
-                         "AND COALESCE(r.retry_at,0)<=unixepoch() ORDER BY p.rowid LIMIT 1").fetchone()
+                         "AND COALESCE(r.retry_at,0)<=CAST(strftime('%s','now') AS INTEGER) ORDER BY p.rowid LIMIT 1").fetchone()
     if row is None:
         return
     try:

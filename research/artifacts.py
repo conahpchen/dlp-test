@@ -191,6 +191,8 @@ def live_policy(db, row, *, refresh=False):
     if row is None:
         return {}
     policy = json.loads(row[0])
+    if policy.get("split_expires") and policy["split_expires"] <= int(time()):
+        return {}
     if version := policy.get("dws_version"):
         now = int(time())
         release = db.execute("SELECT expires,status FROM generated_releases "
@@ -231,6 +233,16 @@ def graph_summary(version, *, run=None):
 
 
 def scene_summary(run, version):
+    if os.environ.get("HONEYNET_SPLIT_OUTBOX"):
+        from research.api import current_lab
+
+        with current_lab().connect(write=False) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='split_graphs'").fetchone():
+                row = db.execute("SELECT payload FROM split_graphs WHERE run=?", (run,)).fetchone()
+                if row:
+                    graph = json.loads(row[0])
+                    if graph["version"] == version:
+                        return graph
     return graph_summary(version, run=run)
 
 
@@ -241,7 +253,7 @@ def apply_next(lab, engine, checkpoint):
         row = db.execute("SELECT g.id,g.kind,g.subject,g.revision,g.world_id,g.base,g.payload,g.expires "
                          "FROM generated_releases g LEFT JOIN publication_retry r "
                          "ON r.lane='generated' AND r.job=g.id WHERE g.status='pending' "
-                         "AND COALESCE(r.retry_at,0)<=unixepoch() ORDER BY g.rowid LIMIT 1").fetchone()
+                         "AND COALESCE(r.retry_at,0)<=CAST(strftime('%s','now') AS INTEGER) ORDER BY g.rowid LIMIT 1").fetchone()
     if row is None:
         return
     try:

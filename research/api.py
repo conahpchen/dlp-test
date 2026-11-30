@@ -14,6 +14,7 @@ from starlette.background import BackgroundTask
 
 from research.model_input import model_event
 from research.worker import enabled as async_adaptation, enqueue, result_status
+from research.split_operator import Action as SplitOperatorAction
 from research.registration import install_registration
 from research.lab import MYSQL_CANARY_ID_LENGTH, MYSQL_CANARY_PREFIX, ResearchLab
 
@@ -57,6 +58,23 @@ class RunSpec(BaseModel):
 
 def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='integrated'):
     control_api = APIRouter(prefix='/api/research', dependencies=[Depends(control)])
+
+    def operator_on_decoy(action, payload):
+        from research import split_sync
+
+        if not split_sync.enabled():
+            return None
+        try:
+            return split_sync.request("POST", "/v1/operator/" + action, payload)
+        except ValueError as exc:
+            raise HTTPException(409, "Decoy evidence action unavailable") from exc
+
+    @control_api.post('/split-operator/{action}')
+    def split_operator(action: SplitOperatorAction, payload: dict):
+        result = operator_on_decoy(action, payload)
+        if result is None:
+            raise HTTPException(404, "Unknown split operator endpoint")
+        return result
 
     @control_api.get('/status')
     def status():
@@ -119,6 +137,20 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @control_api.post('/runs/{run_id}/split-binding')
+    def split_binding(run_id: str, publication: str | None = None,
+                      target: Literal["web", "ssh", "mysql", "llm"] | None = None):
+        from research import split_bindings, split_sync, split_world
+
+        if not split_sync.enabled() or not split_world.enabled():
+            raise HTTPException(404, "Unknown binding endpoint")
+        try:
+            return split_bindings.issue(current_lab(), run_id, publication, target=target)
+        except KeyError as exc:
+            raise HTTPException(404, "Unknown run or publication") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @control_api.get('/runs/{run_id}/release')
     def release_status(run_id: str):
         try:
@@ -151,6 +183,9 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
 
     @control_api.get('/runs/{run_id}/canaries')
     def list_canaries(run_id: str):
+        result = operator_on_decoy("canaries", {"run": run_id})
+        if result is not None:
+            return result["records"]
         try:
             return current_lab().canaries(run_id)
         except KeyError as exc:
@@ -158,6 +193,9 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
 
     @control_api.post('/canaries/{credential_id}/revoke')
     def revoke_canary(credential_id: str = ApiPath(pattern=r'^[0-9a-f]{64}$')):
+        result = operator_on_decoy("revoke", {"credential": credential_id})
+        if result is not None:
+            return result
         try:
             return current_lab().revoke_canary(credential_id)
         except KeyError as exc:
@@ -165,6 +203,9 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
 
     @control_api.get('/runs/{run_id}/canary-uses')
     def canary_uses(run_id: str):
+        result = operator_on_decoy("canary-uses", {"run": run_id})
+        if result is not None:
+            return result["records"]
         try:
             return current_lab().canary_uses(run_id)
         except KeyError as exc:
@@ -172,6 +213,9 @@ def install_routes(app, engine_provider, event_provider=lambda: [], *, surface='
 
     @control_api.post('/canary-uses/{use_id}/revisions')
     def revise_canary_use(use_id: int, edit: AssociationRevision):
+        result = operator_on_decoy("revise", {"use": use_id, "edit": edit.model_dump()})
+        if result is not None:
+            return result
         try:
             return current_lab().revise_canary_use(use_id, **edit.model_dump())
         except KeyError as exc:

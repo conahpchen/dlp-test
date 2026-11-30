@@ -32,7 +32,7 @@ WEB_ROUTES = {"/", "/ui", "/api/login", "/api/assets", "/api/announcements", "/a
 
 
 def enabled():
-    return bool(os.environ.get("HONEYNET_KAFKA_OUTBOX"))
+    return bool(os.environ.get("HONEYNET_KAFKA_OUTBOX") or os.environ.get("HONEYNET_SPLIT_OUTBOX"))
 
 
 def _id(value):
@@ -110,12 +110,31 @@ def connect(path, timeout=.25):
         yield db
 
 
+@contextmanager
+def split_connect(path):
+    with closing(sqlite3.connect(path, timeout=.25)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS split_outbox "
+                   "(seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS split_outbox_stream "
+                   "(slot INTEGER PRIMARY KEY CHECK(slot=1), identifier TEXT NOT NULL)")
+        if db.execute("SELECT 1 FROM split_outbox_stream WHERE slot=1").fetchone() is None:
+            db.execute("INSERT OR IGNORE INTO split_outbox_stream VALUES (1,lower(hex(randomblob(16))))")
+        yield db
+
+
 def enqueue(event):
-    path = Path(os.environ["HONEYNET_KAFKA_OUTBOX"])
     payload = _project(event)
-    with connect(path) as db:
-        db.execute("INSERT OR IGNORE INTO kafka_events(event_id,partition_key,payload) VALUES (?,?,?)",
-                   (payload["event_id"], payload["session"], json.dumps(payload, ensure_ascii=False)))
+    serialized = json.dumps(payload, ensure_ascii=False)
+    try:
+        if path := os.environ.get("HONEYNET_SPLIT_OUTBOX"):
+            with split_connect(Path(path)) as db:
+                db.execute("INSERT OR IGNORE INTO split_outbox(event_id,payload) VALUES (?,?)",
+                           (payload["event_id"], serialized))
+    finally:
+        if path := os.environ.get("HONEYNET_KAFKA_OUTBOX"):
+            with connect(Path(path)) as db:
+                db.execute("INSERT OR IGNORE INTO kafka_events(event_id,partition_key,payload) VALUES (?,?,?)",
+                           (payload["event_id"], payload["session"], serialized))
 
 
 def capture(event):
@@ -123,7 +142,7 @@ def capture(event):
         try:
             enqueue(event)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-            logging.getLogger(__name__).warning("Kafka local queue could not store one audit event")
+            logging.getLogger(__name__).warning("Local export queue could not store one audit event")
 
 
 def observation(entry, kind, session, *, peer="unknown", dst=None, version=None,

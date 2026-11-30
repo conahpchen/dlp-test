@@ -77,7 +77,7 @@ def requests_for(scene):
     return selected
 
 
-def prepare_release(plan, probe=None, *, approve_isolated=False):
+def prepare_release(plan, probe=None, *, approve_isolated=False, provision=True):
     try:
         scene = validate_scene(plan["scene"], plan["documents"], plan.get("entity_graph"),
                                typed_facts=bool(plan.get("fact_schema")))
@@ -104,7 +104,8 @@ def prepare_release(plan, probe=None, *, approve_isolated=False):
         if not scene.isolated_reason:
             raise ReleasePreparationError("missing_requirement", "An isolated runtime requires an explicit capability requirement")
         try:
-            isolated_runtime(plan).start(dict(plan, scene=materialize_scene(scene.model_dump())))
+            if provision:
+                isolated_runtime(plan).start(dict(plan, scene=materialize_scene(scene.model_dump())))
         except isolated_mysql.RuntimeUnavailable as exc:
             raise ReleasePreparationError("runtime_unavailable", str(exc)) from None
         selected.append("isolated_http" if isolated_runtime(plan) is isolated_http else "isolated_instance")
@@ -210,13 +211,13 @@ def verify_candidate(lab, plan, manifest):
             db.execute("DELETE FROM release_probes WHERE run=? AND token_hash=?", (plan["run_id"], key))
 
 
-def unavailable(plan, manifest):
+def unavailable(plan, manifest, *, runtime_ready=None):
     checks = {
         "knowledge_documents": lambda scene: bool(scene.get("documents")),
         "http_routes": http_listener_ready,
         "mysql_catalog": lambda _scene: mysql_catalog_ready(),
-        "isolated_instance": lambda scene: isolated_mysql.ready(scene["run_id"]),
-        "isolated_http": lambda scene: isolated_http.ready(scene["run_id"]),
+        "isolated_instance": runtime_ready or (lambda scene: isolated_mysql.ready(scene["run_id"])),
+        "isolated_http": runtime_ready or (lambda scene: isolated_http.ready(scene["run_id"])),
     }
     return sorted({item["name"] for item in manifest["capabilities"]
                    if item["name"] not in checks or not checks[item["name"]](plan)})

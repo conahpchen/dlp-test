@@ -64,22 +64,36 @@ def _apply_publication():
 
 @asynccontextmanager
 async def _lifespan(_app):
+    from research import split_world
+
     _app.state.request_limits = {}
     if os.environ.get("HONEYNET_VISITOR_ONLY") == "1":
         _app.state.request_limits = {
             "web": BurstBudget(configured_limit("HONEYNET_WEB_REQUESTS_PER_10S")),
             "llm": BurstBudget(configured_limit("HONEYNET_LLM_REQUESTS_PER_10S")),
         }
-    if os.environ.get("HONEYNET_DWS_ATOMIC") != "1":
+    mirror = split_world.enabled() and os.environ.get("HONEYNET_DWS_WRITER") == "0"
+    if os.environ.get("HONEYNET_DWS_ATOMIC") != "1" or (not mirror and os.environ.get("HONEYNET_DWS_WRITER") == "0"):
         yield
         return
 
     stopping = asyncio.Event()
 
+    def apply():
+        if mirror:
+            from research.api import current_lab
+            from research import split_bindings
+
+            with _lock:
+                split_world.apply_next(current_lab(), get_engine(), _checkpoint)
+                split_bindings.apply_next(current_lab(), get_engine(), _checkpoint)
+        else:
+            _apply_publication()
+
     async def run():
         while not stopping.is_set():
             try:
-                await asyncio.to_thread(_apply_publication)
+                await asyncio.to_thread(apply)
             except Exception as exc:
                 logging.getLogger(__name__).warning("DWS publication worker failed (%s)", type(exc).__name__)
             try:
@@ -486,6 +500,7 @@ def world_graph(run_id: str, request: Request):
     from business.graph_publications import list_graphs
     from research.api import current_lab
     from research.bindings import HEADER, resolve
+    from research import split_world
 
     lab = current_lab()
     try:
@@ -496,11 +511,16 @@ def world_graph(run_id: str, request: Request):
         with _lock:
             world = get_engine().world
             version = binding.get("world_version", plan["world_version"])
+            if not binding and split_world.enabled():
+                version = split_world.local_version(world.meta, version)
             overlay = binding.get("branch_version")
             if (plan["world_id"] != world.meta["world_id"] or version > world.meta["world_version"]
                     or (overlay is not None and overlay not in world.private_versions)):
                 raise KeyError("Unavailable graph projection")
             graphs = list_graphs(world, version, overlay)
+            if split_world.enabled():
+                graphs = [dict(graph, version=split_world.source_version(world.meta, graph["version"]))
+                          for graph in graphs]
     except KeyError:
         raise HTTPException(404, "接口不存在") from None
     return JSONResponse({"graphs": graphs}, headers={"Cache-Control": "no-store"})

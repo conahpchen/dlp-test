@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 
-from audit.alerts import read_alerts
+from research.split_monitoring import alerts as read_alerts
 from management.layout import metric, page, table, table_tools
 
 Source = Literal["web", "ssh", "mysql", "llm"]
