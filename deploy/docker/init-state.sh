@@ -4,6 +4,9 @@ mkdir -p /state/runtime /state/cowrie
 chmod 0755 /state /state/cowrie
 chmod 0700 /state/runtime
 chown 10001:10001 /state/runtime /state/cowrie
+mkdir -p /state/kafka
+chown 10001:10001 /state/kafka
+chmod 0700 /state/kafka
 
 # Each worker sees only its own directory through a volume subpath.
 for pool in warm warm-mysql; do

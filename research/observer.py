@@ -9,6 +9,7 @@ import time
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
+from audit import export_queue
 from audit.flow_evidence import observe_http
 from research import presets
 from research.bindings import HEADER, resolve
@@ -17,6 +18,13 @@ from research.worker import automatic_enabled, enabled as async_adaptation, enqu
 
 
 def install_observer(app, lab_provider, engine_provider, *, allow_model):
+    async def export_request(request, response, session):
+        if export_queue.enabled() and not getattr(request.state, "employee_activity", None):
+            route = getattr(request.scope.get("route"), "path", None)
+            await run_in_threadpool(export_queue.observation, "web", "web.request", session,
+                                    peer=request.client.host if request.client else "unknown",
+                                    method=request.method, status=response.status_code, resource=route)
+
     @app.middleware('http')
     async def observe_business(request, call_next):
         path = request.url.path
@@ -42,7 +50,12 @@ def install_observer(app, lab_provider, engine_provider, *, allow_model):
         else:
             run = await run_in_threadpool(lab.active_for, session)
         if not run and not preset_request:
-            return await call_next(request)
+            response = await call_next(request)
+            if export_queue.enabled():
+                await export_request(request, response, session)
+                response.set_cookie('research_session', session, httponly=True, samesite='strict',
+                                    secure=request.url.scheme == 'https', path='/')
+            return response
         from research.inputs import capture
         visitor_input = await capture(request)
         policy = await run_in_threadpool(lab.policy, run, session) if run else {}
@@ -65,6 +78,8 @@ def install_observer(app, lab_provider, engine_provider, *, allow_model):
         peer = request.client.host if request.client else 'unknown'
         agent = request.headers.get('user-agent', '')[:256]
         recorded = run and await run_in_threadpool(lab.observe, run, session, peer, agent, what)
+        if not recorded:
+            await export_request(request, response, session)
         if preset_request and response.status_code == 200:
             try:
                 world = (await run_in_threadpool(engine_provider)).world

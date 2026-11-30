@@ -26,6 +26,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from audit.alerts import record as record_alert
+from audit import export_queue
 from audit.flow_evidence import observe_http
 
 from dws.ids import ulid_now
@@ -223,6 +224,7 @@ def _emit(event: dict) -> None:
             _event_ids.add(event["event_id"])
             _events.append(event)
             _checkpoint(get_engine())
+            export_queue.capture(event)
 
 
 def _session_of(request: Request):

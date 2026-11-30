@@ -1,0 +1,47 @@
+x-outbox: &outbox
+  type: volume
+  source: state
+  target: /state/kafka
+  volume:
+    subpath: kafka
+
+x-audit-env: &audit-env
+  HONEYNET_KAFKA_OUTBOX: /state/kafka/events.sqlite
+
+services:
+  visitor:
+    environment: *audit-env
+  mysql:
+    environment: *audit-env
+    volumes: [*outbox]
+  bridge:
+    environment: *audit-env
+    volumes: [*outbox]
+  kafka-export:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.kafka
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    environment:
+      <<: *audit-env
+      HONEYNET_KAFKA_TOPIC: ${HONEYNET_KAFKA_TOPIC:-honeynet.events.v1}
+    volumes:
+      - *outbox
+      - type: bind
+        source: ${HONEYNET_KAFKA_CONFIG_DIR:?set the absolute Kafka client configuration directory}
+        target: /kafka
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: Z
+    networks: [kafka-egress]
+    depends_on:
+      init-state:
+        condition: service_completed_successfully
+
+networks:
+  kafka-egress: {}
