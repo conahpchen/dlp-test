@@ -104,7 +104,7 @@ async def split_maintenance(stop):
                 logging.getLogger(__name__).warning("Decoy %s will retry (%s)", action.__name__, type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=2)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             pass
 
 
@@ -119,7 +119,7 @@ async def write_publications(stop):
             logging.getLogger(__name__).warning("OPS publication worker will retry (%s)", type(exc).__name__)
         try:
             await asyncio.wait_for(stop.wait(), timeout=1)
-        except TimeoutError:
+        except asyncio.TimeoutError:
             pass
 
 
