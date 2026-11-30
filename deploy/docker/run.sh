@@ -6,6 +6,12 @@ case "${1:-}" in
   visitor)
     exec python -m deploy.harden.network uvicorn business.app:app --host 0.0.0.0 --port 8080 --no-access-log --no-proxy-headers
     ;;
+  warm-http)
+    exec python -m deploy.harden.network uvicorn research.warm_http_app:app --host 0.0.0.0 --port 8084 --no-access-log --no-proxy-headers
+    ;;
+  warm-mysql)
+    exec python -m deploy.harden.network research.warm_mysql
+    ;;
   control)
     exec python -m uvicorn research.control_app:app --host 0.0.0.0 --port 8081 --no-access-log
     ;;
@@ -33,7 +39,7 @@ case "${1:-}" in
     exec python -m audit.flow_evidence "$@"
     ;;
   *)
-    printf '%s\n' 'Expected visitor, control, dashboard, mysql, bridge, employees, backup or flow-import.' >&2
+    printf '%s\n' 'Expected visitor, warm-http, warm-mysql, control, dashboard, mysql, bridge, employees, backup or flow-import.' >&2
     exit 2
     ;;
 esac

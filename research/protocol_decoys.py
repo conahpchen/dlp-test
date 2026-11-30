@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from generation.preset_catalog import ssh_activity as ssh_activity
+
 
 ACTIVITIES = {
     "ssh": {"inspect_config", "inspect_logs", "list_files", "read_file"},
@@ -37,20 +39,29 @@ def session_key(entry, session):
 
 def observe(lab, entry, session, activity):
     if activity not in ACTIVITIES[entry]:
-        return
+        return False
+    with lab.connect() as db:
+        return observe_locked(db, entry, session, activity)
+
+
+def observe_locked(db, entry, session, activity, *, world_version=None):
     now = int(time())
     key = session_key(entry, session)
-    with lab.connect() as db:
-        db.execute("DELETE FROM protocol_decoys WHERE expires <= ?", (now,))
-        row = db.execute("SELECT history FROM protocol_decoys WHERE key=?", (key,)).fetchone()
-        if row:
-            history = json.loads(row[0])
-            if history[-1] != activity:
-                db.execute("UPDATE protocol_decoys SET history=?, revision=revision+1 WHERE key=?",
-                           (json.dumps((history + [activity])[-8:]), key))
-        elif db.execute("SELECT COUNT(*) FROM protocol_decoys").fetchone()[0] < 256:
-            db.execute("INSERT INTO protocol_decoys(key,entry,history,expires) VALUES (?,?,?,?)",
-                       (key, entry, json.dumps([activity]), now + TTL))
+    db.execute("DELETE FROM protocol_decoys WHERE expires <= ?", (now,))
+    row = db.execute("SELECT history,world_version FROM protocol_decoys WHERE key=?", (key,)).fetchone()
+    if row:
+        if row[1] != world_version:
+            return False
+        history = json.loads(row[0])
+        if history[-1] != activity:
+            db.execute("UPDATE protocol_decoys SET history=?, revision=revision+1 WHERE key=?",
+                       (json.dumps((history + [activity])[-8:]), key))
+    elif db.execute("SELECT COUNT(*) FROM protocol_decoys").fetchone()[0] < 256:
+        db.execute("INSERT INTO protocol_decoys(key,entry,history,expires,world_version) VALUES (?,?,?,?,?)",
+                   (key, entry, json.dumps([activity]), now + TTL, world_version))
+    else:
+        return False
+    return True
 
 
 def available(lab, entry, session):
@@ -58,17 +69,6 @@ def available(lab, entry, session):
         row = db.execute("SELECT payload FROM protocol_decoys WHERE key=? AND expires>? AND payload IS NOT NULL",
                          (session_key(entry, session), int(time()))).fetchone()
     return json.loads(row[0]) if row else None
-
-
-def ssh_activity(command):
-    verb, _, argument = (command or "").strip().lower().partition(" ")
-    if verb in {"ls", "find", "cat", "less", "head", "tail", "more", "grep"}:
-        if re.search(r"(?:^|[\s/])(?:logs?|var/log)(?:[\s/]|$)|\.log(?:[\s.]|$)", argument):
-            return "inspect_logs"
-        if any(word in argument for word in ("config", ".env", ".conf", ".ini", ".toml", "credential", "passwd", "secret")):
-            return "inspect_config"
-        return "list_files" if verb in {"ls", "find"} else "read_file"
-    return None
 
 
 def _publish_ssh(key, expires, payload):
@@ -114,14 +114,16 @@ def process_one(lab, model):
         row = db.execute(
             "UPDATE protocol_decoys SET leased_until=? WHERE key=("
             "SELECT key FROM protocol_decoys WHERE processed<revision AND expires>? "
-            "AND leased_until<=? ORDER BY rowid LIMIT 1) RETURNING key,entry,history,revision,expires",
+            "AND leased_until<=? ORDER BY rowid LIMIT 1) RETURNING key,entry,history,revision,expires,world_version",
             (lease_until, now, now),
         ).fetchone()
         if not row:
             return False
-        key, entry, history, revision, expires = row
+        key, entry, history, revision, expires, bound_version = row
     proposal = None
     try:
+        if bound_version is not None and not unified:
+            return True
         context = {"protocol": entry, "activities": json.loads(history)}
         instruction = ("Choose entity_id from primary_entity_ids in entity_graph for non-uncertain results. "
                        "Choose related_entity_id if it has a direct edge with entity_id in the supplied graph. "
@@ -136,7 +138,11 @@ def process_one(lab, model):
             engine = Engine(World({"meta": {"seed": "protocol-entity-reader"}}))
             if restore(engine) is None:
                 raise ValueError("DWS checkpoint unavailable")
-            plan = engine.world.meta
+            plan = dict(engine.world.meta)
+            if bound_version is not None:
+                if not 1 <= bound_version <= plan["world_version"]:
+                    raise ValueError("Protocol session DWS version unavailable")
+                plan["world_version"] = bound_version
             context["entity_graph"] = protocol_graph(engine.world, plan["world_version"], entry)
         raw = model.choose([
             {"role": "system", "content": "Classify defensive honeypot activity and propose inert synthetic content. "
@@ -165,6 +171,8 @@ def process_one(lab, model):
             raise ValueError("Invalid protocol decoy text")
         if candidate.intent != "uncertain":
             draft = candidate.model_dump(exclude_none=True)
+            if bound_version is not None:
+                draft["base_world_version"] = bound_version
             if unified:
                 graph = context["entity_graph"]
                 if candidate.entity_id not in graph["primary_entity_ids"]:

@@ -16,6 +16,8 @@ from business.storage import location
 from management.layout import esc, metric, page, table, table_tools
 from research.api import current_lab
 from research.model_budget import usage_today
+from research.presets import metrics as preset_metrics
+from research.warm_pool import metrics as warm_metrics
 
 
 def _port(name):
@@ -96,6 +98,8 @@ def status():
     return {"listeners": listeners, "active_run": active, "release": lab.release_status(active) if active else None,
             "generated_publications": {"pending": publications.get("pending", 0), "retrying": retrying,
                                        "failed": publications.get("failed", 0)},
+            "preset_activity": preset_metrics(lab), "warm_http_pool": warm_metrics(lab),
+            "warm_mysql_pool": warm_metrics(lab, "mysql"),
             "employee_activity": recent_activity(os.environ.get("HONEYNET_EMPLOYEE_ACTIVITY_FILE")),
             "release_health": lab.compensate_unready(inspect_only=True) if active else None, "latency_windows": _latency_windows(), "world_changes": _changes(), "model_budget_today": usage_today()}
 
@@ -153,6 +157,17 @@ def operations_router(require_operator):
         latency = table(("首样本", "请求数", "服务错误", "实测 p95（ms）"),
                         ((w["first_sample"], w["requests"], w["server_errors"], w["p95_ms"]) for w in load),
                         "尚未采样到 HTTP 请求")
+        preset_table = table(("入口", "已投放", "已读取", "继续探索", "已排队生成", "平均投放耗时（ms）"),
+                             ((services.get(row["entry"], row["entry"]), row["offered"], row["opened"],
+                               row["continued"], row["queued"], row["average_ms"])
+                              for row in snapshot["preset_activity"]), "最近 24 小时暂无投放记录")
+        pools = (("HTTP", snapshot["warm_http_pool"]), ("MySQL", snapshot["warm_mysql_pool"]))
+        pool_panel = ''.join(f"""<section class="panel">
+        <div class="panel-header"><div><h2>{name} 预热实例池</h2><p>租约最多保留 120 秒，池满或故障时继续提供原资料。</p></div></div>
+        <p>就绪 {pool["ready"]} / {pool["capacity"]} · 已租用 {pool["leased"]} · 可分配 {pool["available"]}</p>
+        <p>最近 24 小时 · 分配 {pool["assignments"]} · 回退 {pool["fallbacks"]} · 实例请求失败 {pool["backend_failures"]}
+        {f' · 工作容器完成 {pool["served"]} 次查询' if "served" in pool else ""}</p></section>"""
+                             for name, pool in pools if pool["enabled"])
         body = f"""<section class="metrics">{cards}</section>
         <section class="panel"><div class="panel-header"><div><h2>蜜罐服务</h2><p>握手或 HTTP 响应基于实际探测</p></div>
         <a href="/world">DWS 服务与关系 →</a></div><div class="service-overview">{inventory}</div></section>
@@ -163,6 +178,10 @@ def operations_router(require_operator):
         <p class="mono">{esc(snapshot["active_run"] or "暂无活跃运行")}</p></div><a href="/releases">发布记录 →</a></div>
         <p>AI 生成待发布 {publications["pending"]} · 重试中 {publications["retrying"]} · 失败 {publications["failed"]}</p>
         {service_table}</section></div>
+        <section class="panel"><div class="panel-header"><div><h2>预置蜜饵投放</h2>
+        <p>最近 24 小时按会话计数。耗时从触发条件满足计到投放完成。</p></div></div>
+        {preset_table}</section>
+        {pool_panel}
         <section class="panel"><div class="panel-header"><div><h2>员工 Agent 跨服务活动</h2>
         <p>记录按真实协议执行的日常任务及结果。</p></div></div>
         {table_tools("employee-rows", "搜索员工、协议或任务")}<div id="employee-rows">{employee_table}</div></section>"""

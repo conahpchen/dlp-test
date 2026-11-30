@@ -1,0 +1,54 @@
+# Optional local HTTP service pool. Start together with compose.yaml.
+x-warm-http: &warm-http
+  image: dlp-honeynet-app:local
+  pull_policy: never
+  command: [warm-http]
+  networks: [warm-http]
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 96m
+  cpus: 0.5
+  pids_limit: 32
+  restart: unless-stopped
+  depends_on:
+    init-state:
+      condition: service_completed_successfully
+  healthcheck:
+    test: [CMD, python, -m, research.warm_http_health]
+    interval: 3s
+    timeout: 2s
+    retries: 6
+
+services:
+  edge:
+    networks: [decoys, public-ingress, warm-http]
+  visitor:
+    environment:
+      HONEYNET_WARM_HTTP: "1"
+  dashboard:
+    environment:
+      HONEYNET_WARM_HTTP: "1"
+  warm-a:
+    <<: *warm-http
+    volumes:
+      - type: volume
+        source: state
+        target: /heartbeat
+        volume:
+          subpath: warm/slot-a
+  warm-b:
+    <<: *warm-http
+    volumes:
+      - type: volume
+        source: state
+        target: /heartbeat
+        volume:
+          subpath: warm/slot-b
+
+networks:
+  warm-http:
+    internal: true

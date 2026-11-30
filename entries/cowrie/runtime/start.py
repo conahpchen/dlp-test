@@ -155,6 +155,7 @@ def install(projection):
                     filesystem = protocol.fs
                     if (decoy["expires"] > time() and re.fullmatch(r"[a-z][a-z0-9_-]{2,47}", title)
                             and len(note) <= 300 and note.isprintable()
+                            and decoy.get("base_world_version", filesystem.dws_world_version) == filesystem.dws_world_version
                             and destination not in delivered and not filesystem.exists(destination)):
                         content = f"# {note}\n[service]\nname={title}\nmode=read_only\n".encode()
                         if is_log:
@@ -170,6 +171,23 @@ def install(projection):
             return original_call(protocol, pp, cmd, *args)
 
         HoneyPotBaseProtocol.call_command = call_command
+
+    if os.environ.get("RESEARCH_PRESET_DECOYS") == "1":
+        if Path(__file__).with_name("dws_preset_catalog.py").is_file():
+            from dws_preset_catalog import observe_ssh
+        else:
+            from generation.preset_catalog import observe_ssh
+
+        run_with_decoy = HoneyPotBaseProtocol.call_command
+
+        def preset_command(protocol, pp, cmd, *args):
+            try:
+                observe_ssh(protocol, cmd, args, fs.A_CONTENTS)
+            except (AttributeError, OSError, TypeError, ValueError, KeyError):
+                pass  # The simulated command remains available if projection fails.
+            return run_with_decoy(protocol, pp, cmd, *args)
+
+        HoneyPotBaseProtocol.call_command = preset_command
 
     limit = int(os.environ.get("HONEYNET_SSH_COMMANDS_PER_10S", "0"))
     if not 0 <= limit <= 10000:
@@ -229,6 +247,7 @@ def install(projection):
             mode = 0o100644 if path.startswith("/etc/") else 0o100640
             filesystem.mkfile(path, uid, uid, len(data), mode)
             filesystem.getfile(path)[fs.A_CONTENTS] = data
+        filesystem.dws_hostname = snapshot["hostname"]
         filesystem.dws_world_version = snapshot["world_version"]
         filesystem.dws_branch_version = snapshot.get("branch_version")
 
