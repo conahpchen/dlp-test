@@ -86,7 +86,7 @@ def certificates(tmp_path):
 def runtime_env(directory, role):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("HONEYNET_", "RESEARCH_", "BUSINESS_STATE_"))}
-    return dict(env, BUSINESS_STATE_FILE=str(directory / "world.sqlite"),
+    return dict(env, BUSINESS_STATE_FILE=str(directory / "world.sqlite"), HONEYNET_COWRIE_EXPORT="",
                 RESEARCH_STATE_FILE=str(directory / "research.sqlite"), RESEARCH_UNIFIED_PUBLICATION="1",
                 HONEYNET_DWS_ATOMIC="1", RESEARCH_ADAPTIVE_ENABLED="0", HONEYNET_DWS_WRITER=role)
 
@@ -239,6 +239,8 @@ def test_two_hosts_mtls_publish_offline_replay_and_rollback(tmp_path, monkeypatc
     from deploy.state_backup import restore, snapshot, verify_pair
 
     ops_backup, decoy_backup = tmp_path / "ops-backup", tmp_path / "decoy-backup"
+    cursor = "[42, 17, 2048]"
+    (decoy / "cowrie-bridge.cursor").write_text(cursor)
     snapshot(ops, None, ops_backup)
     snapshot(decoy, None, decoy_backup, split_spool=decoy / "outbox.sqlite")
     paired = verify_pair(ops_backup, decoy_backup)
@@ -246,6 +248,7 @@ def test_two_hosts_mtls_publish_offline_replay_and_rollback(tmp_path, monkeypatc
     restored = tmp_path / "restored-decoy"
     restore(decoy_backup, restored)
     assert (restored / "split" / "events.sqlite").is_file()
+    assert (restored / "state" / "cowrie-bridge.cursor").read_text() == cursor
     with closing(sqlite3.connect(restored / "split" / "events.sqlite")) as db:
         assert db.execute("SELECT MAX(seq) FROM split_outbox").fetchone()[0] >= paired["event_cursor"]
     restored_ops = tmp_path / "restored-ops"

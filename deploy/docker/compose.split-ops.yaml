@@ -28,6 +28,18 @@ services:
         target: /split-tls
         read_only: true
         bind: {create_host_path: false, selinux: Z}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, sqlite3; from pathlib import Path; from urllib.request import Request, urlopen;
+          request = Request('http://127.0.0.1:8081/api/research/status',
+          headers={'X-Control-Token': os.environ['HONEYNET_CONTROL_TOKEN']});
+          assert urlopen(request, timeout=1).status == 200;
+          db = sqlite3.connect(Path(os.environ['BUSINESS_STATE_FILE']).as_uri() + '?mode=ro', uri=True, timeout=1);
+          assert db.execute('SELECT 1 FROM active_snapshot WHERE id=1').fetchone() == (1,)
     depends_on: !override
       init-state:
         condition: service_completed_successfully

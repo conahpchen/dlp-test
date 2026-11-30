@@ -204,4 +204,4 @@ python -m deploy.state_backup restore --bundle /backup/ops --destination /restor
 python -m deploy.state_backup restore --bundle /backup/decoy --destination /restore/decoy
 ```
 
-将各自的 `state` 目录恢复到对应主机的 `/state/runtime`，蜜罐端将 `cowrie`、`split` 和已备份的 `kafka` 放回各自子目录。恢复后检查发布版本、OPS 回传游标和目标 Kafka Broker 连通性。正式上线还需在目标 Rocky Linux 9 CVM 上执行安全组与备份恢复验证。
+将各自的 `state` 目录恢复到对应主机的 `/state/runtime`，蜜罐端将 `cowrie`、`split` 和已备份的 `kafka` 放回各自子目录。业务状态备份包含 Cowrie 桥接游标。保留独立的 Cowrie 原始日志卷，以便原文件标识和游标匹配。恢复后检查发布版本、OPS 回传游标和目标 Kafka Broker 连通性。正式上线还需在目标 Rocky Linux 9 CVM 上执行安全组与备份恢复验证。

@@ -16,6 +16,7 @@ from business.atomic_state import read
 STATE_FILES = frozenset({
     "world.sqlite", "research.sqlite", "proposals.sqlite", "flow-evidence.sqlite",
     "alerts.sqlite", "http.sqlite", "employees.sqlite", "situations.sqlite", "model-budget.sqlite",
+    "cowrie-bridge.cursor",
 })
 REQUIRED = frozenset({"state/world.sqlite", "state/research.sqlite"})
 COWRIE_DIRS = ("bindings", "handoffs", "session-decoys")

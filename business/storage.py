@@ -52,7 +52,7 @@ def persist(engine, audit, events, *, archived=()):
     path = location()
     if not path:
         return
-    projection = os.environ.get("HONEYNET_COWRIE_EXPORT")
+    projection = os.environ.get("HONEYNET_COWRIE_EXPORT") or None
     if projection and Path(projection).resolve().parent == path.resolve().parent:
         raise ValueError("Cowrie export requires a separate directory from DWS state")
     path.parent.mkdir(parents=True, exist_ok=True)
