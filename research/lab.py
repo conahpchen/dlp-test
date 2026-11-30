@@ -2,6 +2,7 @@
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -298,6 +299,7 @@ class ResearchLab:
                     entry=f'/decoy/{run_id}/index', origin=plan['origin'], world_version=plan['world_version'])
 
     def activate(self, run, *, approve_isolated=False, only_if_inactive=False):
+        from research import split_sync
         from research.service_planner import (
             ReleasePreparationError, automatic_capabilities, prepare_release, requests_for, verify_candidate,
         )
@@ -318,10 +320,15 @@ class ResearchLab:
             if not requested <= automatic_capabilities():
                 raise ValueError("Automatic service capability approval changed")
             approve_isolated = bool(requested & {"isolated_http", "isolated_mysql"})
+        split = split_sync.enabled()
+        if split and (not plan.get("publication_required")
+                      or requests_for(plan["scene"]) & {"isolated_http", "isolated_mysql"}):
+            raise ValueError("This scene requires a capability outside the dual-host pilot")
         publication, version = (self._publish_scene(plan) if plan.get("publication_required") else (None, None))
         runtime_plan = dict(plan, graph_world_version=version) if publication else plan
         try:
-            manifest = prepare_release(runtime_plan, approve_isolated=approve_isolated)
+            manifest = prepare_release(runtime_plan, probe=(lambda: True) if split else None,
+                                       approve_isolated=approve_isolated)
         except ReleasePreparationError as exc:
             with self.connect() as db:
                 db.execute("INSERT INTO release_preparations(run,status,detail) VALUES (?,'rejected',?)",
@@ -330,6 +337,15 @@ class ResearchLab:
 
         if publication:
             manifest.update(publication_id=publication, graph_world_version=version)
+        if split:
+            from research.artifacts import scene_summary
+
+            graph = scene_summary(run, version)
+            if graph is None:
+                raise ValueError("Published scene projection is unavailable")
+            split_sync.dispatch(self, previous=previous[0] if previous else None, revision_before=revision,
+                                action="activate", run=run, projection=split_sync.bundle(plan, manifest, graph))
+            return dict(active_run=run, entry=f'/decoy/{run}/index')
         try:
             verify_candidate(self, plan, manifest)
             with self.connect() as db:
@@ -419,6 +435,7 @@ class ResearchLab:
 
     def compensate_unready(self, *, inspect_only=False):
         """Reconcile registered capabilities against the active release."""
+        from research import split_sync
         from research.service_planner import unavailable
 
         def description(db, run):
@@ -441,7 +458,28 @@ class ResearchLab:
             predecessor = release[0] if release else None
             fallback = description(db, predecessor) if predecessor else None
 
-        failed = unavailable(plan, manifest)
+        if split_sync.enabled():
+            if inspect_only and os.environ.get("HONEYNET_SPLIT_HEALTH_READER") == "1":
+                return split_sync.cached_health(self, run)
+            try:
+                remote = split_sync.health(run)
+                if remote["active_run"] != run:
+                    return split_sync.remember_health(self, run, {"status": "awaiting_sync", "active_run": run})
+                failed = remote["failed"]
+                if failed and not inspect_only:
+                    if predecessor and split_sync.health(predecessor)["failed"]:
+                        predecessor = None
+                    split_sync.dispatch(self, previous=run, revision_before=revision,
+                                        action="compensate", run=predecessor)
+                    return {"status": "compensated", "active_run": predecessor}
+            except (ValueError, KeyError):
+                return split_sync.remember_health(self, run, {"status": "awaiting_sync", "active_run": run})
+            result = {"status": "unready", "active_run": run, "failed": failed} if failed else {
+                "status": "healthy", "active_run": run
+            }
+            return split_sync.remember_health(self, run, result)
+        else:
+            failed = unavailable(plan, manifest)
         if not failed:
             return {"status": "healthy", "active_run": run}
         if inspect_only:
@@ -470,6 +508,21 @@ class ResearchLab:
 
     def rollback(self, run):
         """Restore the predecessor of the current release in one transaction."""
+        from research import split_sync
+
+        if split_sync.enabled():
+            with self.connect(write=False) as db:
+                if split_sync.active(db) != run:
+                    raise ValueError("Release is no longer active")
+                predecessor = db.execute(
+                    "SELECT previous_run FROM release_history WHERE next_run=? AND action='activate' "
+                    "ORDER BY id DESC LIMIT 1", (run,)).fetchone()
+                if predecessor is None:
+                    raise ValueError("Release has no recorded activation")
+                revision = split_sync.revision(db)
+            split_sync.dispatch(self, previous=run, revision_before=revision,
+                                action="rollback", run=predecessor[0])
+            return {"active_run": predecessor[0]}
         with self.connect() as db:
             active = db.execute("SELECT value FROM settings WHERE key='active_run'").fetchone()
             if not active or active[0] != run:
@@ -524,6 +577,15 @@ class ResearchLab:
             return None
 
     def deactivate(self):
+        from research import split_sync
+
+        if split_sync.enabled():
+            with self.connect(write=False) as db:
+                previous, revision = split_sync.active(db), split_sync.revision(db)
+            if previous is not None:
+                split_sync.dispatch(self, previous=previous, revision_before=revision,
+                                    action="deactivate", run=None)
+            return
         with self.connect() as db:
             active = db.execute("SELECT value FROM settings WHERE key='active_run'").fetchone()
             if active:
@@ -787,8 +849,15 @@ class ResearchLab:
             issued = db.execute('SELECT 1 FROM lure_tokens WHERE run=? AND session=? AND token=?',
                                 (run, session, token)).fetchone()
             if issued:
-                db.execute('INSERT OR IGNORE INTO lure_response_receipts(token_hash) VALUES (?)',
-                           (hashlib.sha256(token.encode()).hexdigest(),))
+                fingerprint = hashlib.sha256(token.encode()).hexdigest()
+                inserted = db.execute('INSERT OR IGNORE INTO lure_response_receipts(token_hash) VALUES (?)',
+                                      (fingerprint,)).rowcount
+                if inserted and os.environ.get("HONEYNET_SPLIT_OUTBOX"):
+                    from audit.export_queue import observation
+
+                    plan = self._plan(db, run)
+                    observation("web", "canary.delivered", session, version=plan["world_version"],
+                                world_id=plan["world_id"], correlation_id=run, token_hash=fingerprint)
 
     def mysql_canary(self, short_id):
         """Return the escrowed synthetic token only for a delivered, live credential."""

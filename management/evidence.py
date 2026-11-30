@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,12 +18,35 @@ from research.api import current_lab
 from research.artifacts import graph_summary, scene_summary
 from research.bindings import issue
 from research.registration import evidence
-from research import handoffs
+from research import handoffs, split_sync
 
 
 class HandoffPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     route: list[Literal["web", "ssh", "mysql", "llm"]] = Field(min_length=1, max_length=5)
+
+
+def _split_release(run, action, approve_isolated):
+    endpoint = os.environ.get("HONEYNET_SPLIT_CONTROL_URL")
+    token = os.environ.get("HONEYNET_CONTROL_TOKEN")
+    if not endpoint or not token:
+        raise HTTPException(503, "OPS release control is unavailable")
+    if not re.fullmatch("[a-f0-9]{32}", run):
+        raise HTTPException(404, "Unknown run")
+    try:
+        response = httpx.post(f"{endpoint.rstrip('/')}/api/research/runs/{run}/{action}",
+                              params={"approve_isolated": str(approve_isolated).lower()},
+                              headers={"X-Control-Token": token}, timeout=25, trust_env=False)
+        reply = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "OPS release control is unavailable") from None
+    if not isinstance(reply, dict):
+        raise HTTPException(503, "OPS release control is unavailable")
+    if response.status_code in (404, 409):
+        raise HTTPException(response.status_code, reply.get("detail", "Release could not be applied"))
+    if response.status_code != 200:
+        raise HTTPException(503, "OPS release control is unavailable")
+    return reply
 
 
 def evidence_router(require_operator):
@@ -112,6 +137,8 @@ def evidence_router(require_operator):
     def change_release(run_id: str, action: Literal["activate", "rollback"], request: Request,
                        approve_isolated: bool = False):
         json_only(request)
+        if split_sync.enabled():
+            return _split_release(run_id, action, approve_isolated)
         lab = current_lab()
         try:
             if action == "activate":

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import sqlite3
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -14,6 +15,7 @@ from replay.engine import Engine
 from research.api import current_lab, install_routes
 from research.template_scenes import consume as consume_template_scenes
 from research.worker import automatic_enabled, consume, enabled
+from research import split_sync
 
 
 def checkpoint():
@@ -87,15 +89,52 @@ async def monitor_situations(stop, interval=15):
             pass
 
 
+async def split_maintenance(stop):
+    lab = current_lab()
+    await asyncio.to_thread(split_sync.initialize, lab)
+    while not stop.is_set():
+        for action in (split_sync.resume, split_sync.pull_events):
+            try:
+                await asyncio.to_thread(action, lab)
+            except ValueError as exc:
+                logging.getLogger(__name__).warning("Decoy %s will retry (%s)", action.__name__, exc)
+            except (OSError, sqlite3.Error) as exc:
+                logging.getLogger(__name__).warning("Decoy %s will retry (%s)", action.__name__, type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=2)
+        except TimeoutError:
+            pass
+
+
+async def write_publications(stop):
+    from business.app import _apply_publication, get_engine
+
+    await asyncio.to_thread(get_engine)
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(_apply_publication)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            logging.getLogger(__name__).warning("OPS publication worker will retry (%s)", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1)
+        except TimeoutError:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app):
     stop = asyncio.Event()
     tasks = [asyncio.create_task(consume_template_scenes(current_lab, lambda: checkpoint()[0].world, stop))]
+    if os.environ.get("HONEYNET_DWS_WRITER") == "1":
+        tasks.append(asyncio.create_task(write_publications(stop)))
+    if split_sync.enabled():
+        tasks.append(asyncio.create_task(split_maintenance(stop)))
     if automatic_enabled():
         tasks.append(asyncio.create_task(bootstrap_scene(stop)))
     if enabled():
         tasks.append(asyncio.create_task(consume(current_lab, stop)))
-    if os.environ.get("HONEYNET_RELEASE_MONITOR") == "1" or os.environ.get("RESEARCH_AUTO_SERVICE_CAPABILITIES"):
+    if (os.environ.get("HONEYNET_RELEASE_MONITOR") == "1"
+            or os.environ.get("RESEARCH_AUTO_SERVICE_CAPABILITIES")):
         tasks.append(asyncio.create_task(monitor_releases(stop)))
     if os.environ.get("HONEYNET_SITUATION_REPORTS") == "1":
         tasks.append(asyncio.create_task(monitor_situations(stop)))

@@ -70,7 +70,7 @@ async def _lifespan(_app):
             "web": BurstBudget(configured_limit("HONEYNET_WEB_REQUESTS_PER_10S")),
             "llm": BurstBudget(configured_limit("HONEYNET_LLM_REQUESTS_PER_10S")),
         }
-    if os.environ.get("HONEYNET_DWS_ATOMIC") != "1":
+    if os.environ.get("HONEYNET_DWS_ATOMIC") != "1" or os.environ.get("HONEYNET_DWS_WRITER") == "0":
         yield
         return
 

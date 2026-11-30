@@ -231,6 +231,16 @@ def graph_summary(version, *, run=None):
 
 
 def scene_summary(run, version):
+    if os.environ.get("HONEYNET_SPLIT_OUTBOX"):
+        from research.api import current_lab
+
+        with current_lab().connect(write=False) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='split_graphs'").fetchone():
+                row = db.execute("SELECT payload FROM split_graphs WHERE run=?", (run,)).fetchone()
+                if row:
+                    graph = json.loads(row[0])
+                    if graph["version"] == version:
+                        return graph
     return graph_summary(version, run=run)
 
 

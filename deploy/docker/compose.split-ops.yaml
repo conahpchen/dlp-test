@@ -1,0 +1,49 @@
+# Standalone Compose project on the private OPS host.
+x-ops-env: &ops-env
+  HONEYNET_SPLIT_ENDPOINT: ${HONEYNET_SPLIT_ENDPOINT:?configure the decoy private HTTPS endpoint}
+  HONEYNET_MYSQL_HEALTH_PASSWORD: ""
+  HONEYNET_VISITOR_HEALTH_PORT: ""
+  HONEYNET_VISITOR_PORT: ""
+  HONEYNET_COWRIE_PORT: ""
+  HONEYNET_MYSQL_PORT: ""
+  HONEYNET_COWRIE_EXPORT: ""
+
+services:
+  init-state:
+    extends: {file: compose.yaml, service: init-state}
+  control:
+    extends: {file: compose.yaml, service: control}
+    environment:
+      <<: *ops-env
+      HONEYNET_DWS_WRITER: "1"
+      HONEYNET_CONTROL_TOKEN: ${HONEYNET_CONTROL_TOKEN:?configure the OPS control token}
+      RESEARCH_AUTOMATIC_DECOYS: "0"
+      RESEARCH_ASYNC_ADAPTATION: "0"
+    volumes:
+      - type: bind
+        source: ${HONEYNET_SPLIT_CLIENT_TLS_DIR:?configure the OPS client certificates}
+        target: /split-tls
+        read_only: true
+        bind: {create_host_path: false, selinux: Z}
+    depends_on: !override
+      init-state:
+        condition: service_completed_successfully
+  dashboard:
+    extends: {file: compose.yaml, service: dashboard}
+    environment:
+      <<: *ops-env
+      HONEYNET_DASHBOARD_PASSWORD: ${HONEYNET_DASHBOARD_PASSWORD:?configure the OPS Dashboard password}
+      HONEYNET_SPLIT_HEALTH_READER: "1"
+      HONEYNET_SPLIT_CONTROL_URL: http://control:8081
+      HONEYNET_CONTROL_TOKEN: ${HONEYNET_CONTROL_TOKEN:?configure the OPS control token}
+    depends_on: !override
+      init-state:
+        condition: service_completed_successfully
+
+networks:
+  management: {internal: true}
+  model-egress: {}
+  operator-access: {}
+
+volumes:
+  state: {}

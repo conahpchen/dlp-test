@@ -132,3 +132,36 @@ docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml -f de
 本配置的默认端口只能从宿主机访问。正式开放访客端口前，按目标环境复验管理网隔离、Docker 出站策略、SELinux 和真实模型连通性。
 
 本次在 Linux 虚拟环境中启动了基础 Compose。实测通过 Web 与模拟 AI API 交互、Cowrie SSH 握手、MySQL 目录查询，以及 Dashboard 鉴权和访客入口隔离。用确定性模型生成候选场景，实测通过 DWS 发布和模拟接口访问。MySQL 停止时，依赖该服务的新场景被拒绝激活。已激活场景所依赖的 MySQL 停止后，控制面自动恢复上一场景。
+
+## 双机联调
+
+双机配置用于验证独立存储、发布回滚和事件回传。OPS 主机运行 Dashboard、控制面和 DWS 主库，蜜罐主机运行 Web、模拟 AI、MySQL、Cowrie 和私网同步服务。两台机器各有本地状态卷。OPS 主动连接蜜罐机的 `8444/TCP`，同步链路使用双向 TLS。现有单机启动命令适用于完整功能回归。
+
+### 主机与证书
+
+- OPS 主机只允许从堡垒机或运维网访问 SSH。Dashboard 经 SSH 隧道访问，控制 API 在 Compose 管理网内提供。OPS 出向允许访问蜜罐机私网端口和配置的模型网关。
+- 蜜罐主机将 `8444/TCP` 绑定至私网地址，云安全组与宿主机防火墙仅允许 OPS 私网来源访问该端口。访客入口按靶场开放范围配置。若启用 Kafka，另外允许日志导出器访问 Broker。
+- 为同步专门签发两套证书。OPS 证书目录放 `ca.pem`、`client.pem`、`client.key`。蜜罐主机证书目录放 `client-ca.pem`、`server.pem`、`server.key`。服务证书的 SAN 要与 OPS 配置的私网域名或 IP 一致，客户端和服务端证书分别具有 `clientAuth` 与 `serverAuth` 用途。私钥放在仓库外，权限授予对应容器 UID 10001。两套签发 CA 的私钥留在签发端。
+- 每台机器仅保存本机的环境文件。OPS 环境文件填写 `HONEYNET_SPLIT_ENDPOINT=https://<蜜罐机私网域名或IP>:8444`、`HONEYNET_SPLIT_CLIENT_TLS_DIR`、`HONEYNET_CONTROL_TOKEN`、`HONEYNET_DASHBOARD_PASSWORD` 和模型配置。蜜罐环境文件填写 `HONEYNET_SPLIT_PRIVATE_BIND`、`HONEYNET_SPLIT_SERVER_TLS_DIR`、`HONEYNET_PUBLIC_BIND` 和一组专用的 `HONEYNET_MYSQL_PASSWORD` 合成凭据。
+
+### 分开启动
+
+在蜜罐机使用独立的环境文件启动。
+
+```bash
+docker compose -p honeynet-decoy --env-file /etc/honeynet/decoy.env \
+  -f deploy/docker/compose.split-decoy.yaml up -d --build --wait
+```
+
+Kafka 仍从蜜罐机的本地持久队列推送。需要同时联调 Kafka 时，在蜜罐机的命令上追加 `-f deploy/docker/compose.kafka.yaml`，其环境文件按本文的 Kafka 段落配置。
+
+在 OPS 主机启动控制面。
+
+```bash
+docker compose -p honeynet-ops --env-file /etc/honeynet/ops.env \
+  -f deploy/docker/compose.split-ops.yaml up -d --build --wait
+```
+
+OPS 发布场景时，蜜罐机检查准备情况，OPS 收到切换回执后更新本地激活记录。同步中断后可以继续访问已发布场景，蜜罐机继续缓存事件，连接恢复后按顺序补拉。Dashboard 的「部署与运行 → 蜜罐主机事件」展示已回传数据。当前同步队列保留事件，联调期间监控磁盘空间。必须保留蜜罐主机的事件队列卷及其流标识，使用空卷替换时 OPS 会拒绝接续原游标。
+
+现有双机版本覆盖通过校验的场景文档、模拟 HTTP 路由及已有模拟 MySQL 的依赖检查。会话触发的模型任务跨机回传、DWS 基础世界变更同步、L3 独立实例发布、既有库迁移，以及目标 CVM 的安全组和恢复验收仍需完成。两机使用各自的空环境进行本节联调，生产验收按完整功能要求执行。

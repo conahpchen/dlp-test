@@ -1,0 +1,83 @@
+# Standalone Compose project on the separately stored decoy host.
+x-observation: &observation
+  HONEYNET_SPLIT_OUTBOX: /state/split/events.sqlite
+  RESEARCH_AUTOMATIC_DECOYS: "0"
+
+x-spool: &spool
+  type: volume
+  source: state
+  target: /state/split
+  volume: {subpath: split}
+
+services:
+  init-state:
+    extends: {file: compose.yaml, service: init-state}
+  visitor:
+    extends: {file: compose.yaml, service: visitor}
+    environment:
+      <<: *observation
+      HONEYNET_DWS_WRITER: "0"
+      RESEARCH_ASYNC_ADAPTATION: "0"
+  edge:
+    extends: {file: compose.yaml, service: edge}
+  mysql:
+    extends: {file: compose.yaml, service: mysql}
+    environment:
+      <<: *observation
+      HONEYNET_MYSQL_PASSWORD: ${HONEYNET_MYSQL_PASSWORD:?configure the synthetic MySQL password}
+    volumes: [*spool]
+  cowrie:
+    extends: {file: compose.yaml, service: cowrie}
+    environment:
+      RESEARCH_AUTOMATIC_DECOYS: "0"
+  bridge:
+    extends: {file: compose.yaml, service: bridge}
+    environment: *observation
+    volumes: [*spool]
+  split-api:
+    image: dlp-honeynet-app:local
+    pull_policy: never
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    init: true
+    restart: unless-stopped
+    entrypoint: [python, -m, uvicorn, research.split_app:app, --host, 0.0.0.0, --port, "8444",
+                 --no-proxy-headers, --no-access-log, --ssl-keyfile, /split-tls/server.key,
+                 --ssl-certfile, /split-tls/server.pem, --ssl-ca-certs, /split-tls/client-ca.pem,
+                 --ssl-cert-reqs, "2"]
+    environment:
+      <<: *observation
+      RESEARCH_STATE_FILE: /state/runtime/research.sqlite
+      HONEYNET_VISITOR_HEALTH_HOST: visitor
+      HONEYNET_VISITOR_HEALTH_PORT: "8080"
+      HONEYNET_MYSQL_HEALTH_HOST: mysql
+      HONEYNET_MYSQL_HEALTH_PASSWORD: ${HONEYNET_MYSQL_PASSWORD:?configure the synthetic MySQL password}
+    volumes:
+      - type: volume
+        source: state
+        target: /state/runtime
+        volume: {subpath: runtime}
+      - *spool
+      - type: bind
+        source: ${HONEYNET_SPLIT_SERVER_TLS_DIR:?configure the decoy server certificates}
+        target: /split-tls
+        read_only: true
+        bind: {create_host_path: false, selinux: Z}
+    ports:
+      - "${HONEYNET_SPLIT_PRIVATE_BIND:?configure the decoy private IP}:8444:8444"
+    networks: [decoys, split-ingress]
+    depends_on:
+      visitor: {condition: service_healthy}
+
+networks:
+  decoys: {internal: true}
+  public-ingress: {}
+  split-ingress: {}
+
+volumes:
+  state: {}
+  cowrie-config: {}
+  cowrie-runtime: {}
+  cowrie-logs: {}
