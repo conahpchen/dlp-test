@@ -29,6 +29,7 @@ services:
     environment:
       <<: *audit-env
       HONEYNET_KAFKA_TOPIC: ${HONEYNET_KAFKA_TOPIC:-honeynet.events.v1}
+      HONEYNET_KAFKA_ALLOW_PLAINTEXT: "${HONEYNET_KAFKA_ALLOW_PLAINTEXT:-0}"
     volumes:
       - *outbox
       - type: bind

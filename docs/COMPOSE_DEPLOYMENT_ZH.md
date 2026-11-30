@@ -59,6 +59,31 @@ docker compose --env-file deploy/docker/.env \
 
 Kafka 按会话分区，消费者按 `event_id` 幂等处理。Kafka 未确认的消息保留在本地队列，恢复后补发。进程可能在 Broker 确认后、更新本地状态前退出，消费者仍须去重。生产者在有新确认时清理七天前的已发送记录。断网积压占用状态卷空间，运维需对磁盘与导出日志设告警。本地磁盘不可写时，Cowrie 通过保留读取水位重试。Web、模拟 AI、MySQL 继续响应业务并记录本地审计写入失败。
 
+#### 靶场 `swarm.events` 接入
+
+靶场批准使用 Kafka 明文监听时，在上述专用目录放置下列 `client.json`，并将地址换成已确认的 Broker。采集器还需能访问 Broker 广告出来的分区领导者地址。启用前核对安全组或防火墙允许采集器访问对应监听端口。
+
+```json
+{
+  "bootstrap.servers": "kafka.lab.example:94",
+  "security.protocol": "PLAINTEXT",
+  "acks": "all",
+  "enable.idempotence": true,
+  "linger.ms": 50,
+  "compression.type": "lz4"
+}
+```
+
+在 `deploy/docker/.env` 中加入以下配置，再执行上面的 Kafka Compose 启动命令。明文模式的生产者 ID 默认是 `swarm-<容器主机名>`，也可在 `client.json` 指定固定的 `client.id`。
+
+```dotenv
+HONEYNET_KAFKA_CONFIG_DIR=/etc/honeynet/kafka
+HONEYNET_KAFKA_TOPIC=swarm.events
+HONEYNET_KAFKA_ALLOW_PLAINTEXT=1
+```
+
+明文模式需要采集器开关为 `1`、客户端协议为 `PLAINTEXT` 两项同时满足。共享 Topic 中的蜜网消息继续使用统一事件 JSON，消费者可按 `schema_version`、`entry` 和 `what.kind` 路由，再按 `event_id` 去重。先用获批测试 Topic 核对消费端能处理蜜网事件，再切到共用 Topic。
+
 ### 预置蜜饵
 
 基础 Compose 默认开启 `RESEARCH_PRESET_DECOYS=1`。访客在短时间内连续查看 Web 知识库、资产或数据库目录时，界面会提供当前会话可见的相关资料。在 SSH 连续查看配置或日志后，同一模拟终端可看到 `/etc/maintenance-reference.conf` 或 `/var/log/maintenance-reference.log`。预置文件和网页内容使用会话对应的 DWS 事实，并在该次投放期间保持稳定。

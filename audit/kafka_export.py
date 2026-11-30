@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from socket import gethostname
 from time import sleep, time
 
 from audit.export_queue import BATCH_LIMIT, connect
@@ -39,16 +40,23 @@ def produce_batch(path, topic, producer):
     return len(rows), len(acknowledged)
 
 
-def producer_configuration(settings):
+def producer_configuration(settings, *, allow_plaintext=False):
     protocol = settings.get("security.protocol", "SSL").upper()
-    if protocol not in {"SSL", "SASL_SSL"}:
-        raise ValueError("Kafka requires TLS")
+    plaintext = protocol == "PLAINTEXT" and allow_plaintext
+    if not plaintext and protocol not in {"SSL", "SASL_SSL"}:
+        raise ValueError("Kafka requires TLS unless PLAINTEXT is explicitly enabled")
     if not isinstance(settings.get("bootstrap.servers"), str) or not settings["bootstrap.servers"].strip():
         raise ValueError("Missing Kafka brokers")
-    # Preserve TLS verification and bound a batch even if the cluster is unreachable.
-    return {**settings, "security.protocol": protocol, "enable.ssl.certificate.verification": True,
-            "ssl.endpoint.identification.algorithm": "https", "enable.idempotence": True,
-            "message.timeout.ms": 5000, "acks": "all", "log_level": 0}
+    config = {**settings, "security.protocol": protocol, "enable.idempotence": True,
+              "message.timeout.ms": 5000, "acks": "all", "log_level": 0}
+    if plaintext:
+        config.setdefault("linger.ms", 50)
+        config.setdefault("compression.type", "lz4")
+        config.setdefault("client.id", f"swarm-{gethostname()}")
+    else:
+        config["enable.ssl.certificate.verification"] = True
+        config["ssl.endpoint.identification.algorithm"] = "https"
+    return config
 
 
 def main():
@@ -62,7 +70,11 @@ def main():
     path = Path(os.environ["HONEYNET_KAFKA_OUTBOX"])
     config = Path(os.environ.get("HONEYNET_KAFKA_CLIENT_CONFIG", "/kafka/client.json"))
     topic = os.environ.get("HONEYNET_KAFKA_TOPIC", "honeynet.events.v1")
-    producer = Producer(producer_configuration(json.loads(config.read_text())))
+    allow_plaintext = os.environ.get("HONEYNET_KAFKA_ALLOW_PLAINTEXT") == "1"
+    settings = producer_configuration(json.loads(config.read_text()), allow_plaintext=allow_plaintext)
+    if settings["security.protocol"] == "PLAINTEXT":
+        logging.warning("Kafka exporter is using explicitly enabled PLAINTEXT")
+    producer = Producer(settings)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         retrying = False
