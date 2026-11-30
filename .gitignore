@@ -14,3 +14,4 @@ artifacts/
 *.db-wal
 fh_all.txt
 deploy/env-128
+.venv-test/
