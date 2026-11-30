@@ -14,6 +14,7 @@ from mysql_mimic.auth import Forbidden, IdentityProvider, NativePasswordAuthPlug
 from mysql_mimic.errors import MysqlError
 
 from agent_runtime.service_identity import service_secret
+from audit import export_queue
 from audit.alerts import record as record_alert
 from audit.flow_evidence import observe_direct
 from business.atomic_state import read
@@ -28,9 +29,23 @@ HOST = "db01"
 QUERY = "select name, engine from collab_core.catalog"
 HANDOFF_QUERY = "select next_hop from collab_core.handoff"
 SHOW_TABLES = {"show tables", "show tables from collab_core"}
+QUERY_ACTIVITIES = {QUERY: "list_catalog", HANDOFF_QUERY: "read_handoff",
+                    warm_mysql.REFERENCE_QUERY: "read_reference", "select 1": "server_probe",
+                    **dict.fromkeys(SHOW_TABLES, "describe_schema")}
 transport_session = ContextVar("mysql_transport_session")
+transport_peer = ContextVar("mysql_transport_peer", default="unknown")
 restricted_grant = ContextVar("mysql_restricted_grant", default=None)
 delivery = ContextVar("mysql_delivery", default=None)
+
+
+def audit_mysql(kind, **details):
+    export_queue.observation("mysql", "mysql." + kind, transport_session.get("unknown"),
+                             peer=transport_peer.get(), dst={"host": HOST, "port": 3307}, **details)
+
+
+def observe_alert(kind):
+    record_alert("mysql", kind)
+    audit_mysql(kind)
 
 
 class ReceiptWriter:
@@ -70,11 +85,15 @@ class CatalogServer(MysqlServer):
             return
         session = ulid_now()
         context = transport_session.set(session)
+        peer_context = transport_peer.set(str(socket_peer(peer) or "unknown"))
         try:
+            if export_queue.enabled():
+                await asyncio.to_thread(audit_mysql, "connection")
             await asyncio.to_thread(observe_direct, "mysql", session,
                                     peer, writer.get_extra_info("sockname"))
             await super()._client_connected_cb(reader, ReceiptWriter(writer) if handoffs.enabled() else writer)
         finally:
+            transport_peer.reset(peer_context)
             transport_session.reset(context)
             writer.close()
 
@@ -115,9 +134,9 @@ class CatalogNativePassword(NativePasswordAuthPlugin):
                                             "mysql", transport_session.get())
                     result = Forbidden()
             if isinstance(result, Forbidden):
-                await asyncio.to_thread(record_alert, "mysql", "login_failed")
+                await asyncio.to_thread(observe_alert, "login_failed")
             elif isinstance(result, Success) and not isinstance(auth_info.user, EmployeeUser):
-                await asyncio.to_thread(record_alert, "mysql", "login")
+                await asyncio.to_thread(observe_alert, "login")
             yield result
 
 
@@ -143,7 +162,7 @@ class CatalogCredentials(IdentityProvider):
             try:
                 await asyncio.to_thread(resolve, self.bindings, username.removeprefix(MYSQL_PREFIX), entry="mysql")
             except KeyError:
-                await asyncio.to_thread(record_alert, "mysql", "login_failed")
+                await asyncio.to_thread(observe_alert, "login_failed")
                 return None
             return User(username, self.auth_string, NativePasswordAuthPlugin.name)
         short_id = username.removeprefix(MYSQL_CANARY_PREFIX)
@@ -155,7 +174,7 @@ class CatalogCredentials(IdentityProvider):
                 credential_id, token, directed = credential
                 return CanaryUser(username, NativePasswordAuthPlugin.create_auth_string(token),
                                   NativePasswordAuthPlugin.name, credential_id=credential_id, directed=directed)
-        await asyncio.to_thread(record_alert, "mysql", "login_failed")
+        await asyncio.to_thread(observe_alert, "login_failed")
         return None
 
 
@@ -173,6 +192,7 @@ class CatalogSession(Session):
     def load(self, binding=None):
         state = read(self.checkpoint)
         version = state["meta"]["world_version"]
+        self.world_id = state["meta"]["world_id"]
         self.world_version = binding["world_version"] if binding else version
         if binding and (self.world_version > version or binding["world_id"] != state["meta"]["world_id"]):
             raise MysqlError("Catalog version unavailable")
@@ -268,11 +288,25 @@ class CatalogSession(Session):
         rejected, _ = self.query_budget.check("query")
         if rejected:
             self.connection.stream.writer.close()
-            await asyncio.to_thread(record_alert, "mysql", "session_ended")
+            await asyncio.to_thread(observe_alert, "session_ended")
             return [], []
-        if len(sql) > 512:
+        statement = " ".join(sql.casefold().split()).removesuffix(";") if len(sql) <= 512 else None
+        if not export_queue.enabled():
+            return await self.dispatch_query(statement)
+        activity = QUERY_ACTIVITIES.get(statement, "session_setup" if (statement or "").startswith("set ") else "other")
+        outcome = "rejected"
+        try:
+            result = await self.dispatch_query(statement)
+            outcome = "accepted"
+            return result
+        finally:
+            if not service_secret("mysql", self.username):
+                await asyncio.to_thread(audit_mysql, "query", activity=activity, outcome=outcome,
+                                        world_id=self.world_id, version=self.projection_version)
+
+    async def dispatch_query(self, statement):
+        if statement is None:
             raise MysqlError("Statement is outside the supported catalog subset")
-        statement = " ".join(sql.casefold().split()).removesuffix(";")
         grant = restricted_grant.get()
         if grant and statement == HANDOFF_QUERY:
             lab, (identifier, target) = grant

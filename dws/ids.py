@@ -1,7 +1,7 @@
 """确定性 ID 推导（契约 12 §1.1 event_id=ULID；§2.0 fact_id/entity_id=UUID）。
 
 所有 ID 从种子/内容确定性推导——回放两次产生相同 ID，是"逐字节一致"（契约 §6.3）的前提。
-采集侧（Cowrie 桥接）允许真随机 ULID（ulid_now），回放引擎内禁止调用。
+实时采集可分配随机 ULID；有稳定来源身份的事件沿用同一 ID。回放引擎禁止随机 ID。
 """
 from __future__ import annotations
 
@@ -32,10 +32,16 @@ def ulid_from_seed(seed: str) -> str:
 
 
 def ulid_now() -> str:
-    """真 ULID：48bit 毫秒时间戳 + 80bit 随机。仅限采集侧（entries/cowrie/bridge）。"""
+    """真 ULID：48bit 毫秒时间戳 + 80bit 随机。用于首次产生的实时事件。"""
     ts_ms = int(time.time() * 1000) & ((1 << 48) - 1)
     rnd = int.from_bytes(os.urandom(10), "big")
     return _b32_26((ts_ms << 80) | rnd)
+
+
+def ulid_from_observation(timestamp_ms: int, identity: str) -> str:
+    """Stable time-sortable ULID for a source event that may be read again."""
+    suffix = hashlib.sha256(identity.encode("utf-8")).digest()[:10]
+    return _b32_26(((timestamp_ms & ((1 << 48) - 1)) << 80) | int.from_bytes(suffix, "big"))
 
 
 # 项目固定命名空间（语义冻结的一部分：改动即改变全部实体/事实身份）

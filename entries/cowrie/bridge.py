@@ -32,7 +32,8 @@ from pathlib import Path
 from audit.alerts import record as record_alert
 from audit.flow_evidence import observe_cowrie
 from agent_runtime.service_identity import service_secret
-from dws.ids import ulid_now
+from dws.ids import ulid_from_observation
+from audit import export_queue
 
 _KIND_MAP = {
     "cowrie.session.connect": "ssh.connection",
@@ -75,8 +76,13 @@ def convert(record: dict, counter: int, node: str, dst_host: str) -> dict | None
         what["attempt_password_hash"] = password_hash
     elif kind == "ssh.command":
         what["cmd"] = record.get("input") or ""
+    timestamp = record.get("timestamp")
+    timestamp_ms = int(_dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp() * 1000) if timestamp else 0
+    position = json.dumps([node, record.get("session"), record["eventid"], timestamp,
+                           record.get("src_port"), record.get("dst_port"), user, record.get("input")],
+                          ensure_ascii=False, separators=(",", ":"))
     return {
-        "event_id": ulid_now(),                 # 采集侧允许真随机（ids.py 说明）
+        "event_id": ulid_from_observation(timestamp_ms, "cowrie:v1:" + position),
         "ts_hlc": _hlc(record.get("timestamp") or
                        _dt.datetime.now(_dt.timezone.utc).isoformat(), counter, node),
         "entry": "ssh",
@@ -106,7 +112,7 @@ def main(argv=None) -> int:
     parser.add_argument("--alerts-only", action="store_true", help="采集告警，无需文件或 Redis 输出")
     args = parser.parse_args(argv)
 
-    if not args.out and not args.redis and not args.alerts_only:
+    if not args.out and not args.redis and not args.alerts_only and not export_queue.enabled():
         parser.error("需要 --out 或 --redis 之一")
 
     if args.cursor and not args.follow:
@@ -222,6 +228,8 @@ def main(argv=None) -> int:
                     observe(lab, "ssh", session, ssh_activity(record.get("input")))
                 except sqlite3.Error:
                     print("bridge: protocol observation unavailable", file=sys.stderr)
+        if export_queue.enabled():
+            export_queue.enqueue(event)  # Advance the source cursor only after the durable write.
         counter += 1
         payload = json.dumps(event, ensure_ascii=False, sort_keys=True)
         if args.out:
