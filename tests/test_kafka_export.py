@@ -68,3 +68,21 @@ def test_tls_verification_cannot_be_disabled_in_client_configuration():
     assert settings["enable.ssl.certificate.verification"] is True
     assert settings["ssl.endpoint.identification.algorithm"] == "https"
     assert settings["enable.idempotence"] and settings["acks"] == "all"
+
+
+def test_plaintext_requires_opt_in_and_uses_swarm_defaults(monkeypatch):
+    monkeypatch.setattr("audit.kafka_export.gethostname", lambda: "lab-exporter")
+    settings = {"bootstrap.servers": "kafka.lab.example:94", "security.protocol": "plaintext",
+                "acks": "1", "enable.idempotence": False}
+    config = producer_configuration(settings, allow_plaintext=True)
+    assert config["security.protocol"] == "PLAINTEXT"
+    assert config["acks"] == "all" and config["enable.idempotence"] is True
+    assert config["linger.ms"] == 50 and config["compression.type"] == "lz4"
+    assert config["client.id"] == "swarm-lab-exporter"
+    assert "enable.ssl.certificate.verification" not in config
+    explicit = producer_configuration(dict(settings, **{"client.id": "swarm-honeynet"}),
+                                      allow_plaintext=True)
+    assert explicit["client.id"] == "swarm-honeynet"
+    with pytest.raises(ValueError, match="requires TLS"):
+        producer_configuration(dict(settings, **{"security.protocol": "SASL_PLAINTEXT"}),
+                               allow_plaintext=True)
