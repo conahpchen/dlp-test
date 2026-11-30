@@ -18,6 +18,7 @@ from management.layout import esc, metric, page, table, table_tools
 from research.api import current_lab
 from research.model_budget import usage_today
 from research.presets import metrics as preset_metrics
+from research.split_monitoring import snapshot as decoy_monitoring
 from research.warm_pool import metrics as warm_metrics
 
 
@@ -49,8 +50,7 @@ def _probe(name, env, protocol, path=None):
     return result
 
 
-def _latency_windows():
-    rows = samples()
+def _latency_windows(rows):
     windows = []
     for start in range(0, len(rows), 64):
         group = rows[start:start + 64]
@@ -82,6 +82,7 @@ def _changes():
 
 
 def status():
+    edge = decoy_monitoring()
     probes = [
         ("公开 Web 与假 AI", "HONEYNET_VISITOR_PORT", "HTTP", "/healthz"),
         ("Cowrie", "HONEYNET_COWRIE_PORT", "SSH", None),
@@ -99,10 +100,14 @@ def status():
     return {"listeners": listeners, "active_run": active, "release": lab.release_status(active) if active else None,
             "generated_publications": {"pending": publications.get("pending", 0), "retrying": retrying,
                                        "failed": publications.get("failed", 0)},
-            "preset_activity": preset_metrics(lab), "warm_http_pool": warm_metrics(lab),
-            "warm_mysql_pool": warm_metrics(lab, "mysql"),
-            "employee_activity": recent_activity(os.environ.get("HONEYNET_EMPLOYEE_ACTIVITY_FILE")),
-            "release_health": lab.compensate_unready(inspect_only=True) if active else None, "latency_windows": _latency_windows(), "world_changes": _changes(), "model_budget_today": usage_today()}
+            "preset_activity": edge["presets"] if edge else preset_metrics(lab),
+            "warm_http_pool": edge["warm_http"] if edge else warm_metrics(lab),
+            "warm_mysql_pool": edge["warm_mysql"] if edge else warm_metrics(lab, "mysql"),
+            "employee_activity": (edge["employees"] if edge else
+                                  recent_activity(os.environ.get("HONEYNET_EMPLOYEE_ACTIVITY_FILE"))),
+            "release_health": lab.compensate_unready(inspect_only=True) if active else None,
+            "latency_windows": _latency_windows(edge["latency"] if edge else samples()),
+            "world_changes": _changes(), "model_budget_today": usage_today()}
 
 
 def operations_router(require_operator):

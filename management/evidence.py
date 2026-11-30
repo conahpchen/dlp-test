@@ -5,7 +5,6 @@ import os
 import re
 from typing import Literal
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,6 +13,7 @@ from audit.flow_evidence import matches
 from management.layout import fragment, page, table_tools
 from management.profiles import profile_page
 from management.publications import json_only
+from management import split_client
 from research.api import current_lab
 from research.artifacts import graph_summary, scene_summary
 from research.bindings import issue
@@ -26,27 +26,10 @@ class HandoffPolicy(BaseModel):
     route: list[Literal["web", "ssh", "mysql", "llm"]] = Field(min_length=1, max_length=5)
 
 
-def _split_release(run, action, approve_isolated):
-    endpoint = os.environ.get("HONEYNET_SPLIT_CONTROL_URL")
-    token = os.environ.get("HONEYNET_CONTROL_TOKEN")
-    if not endpoint or not token:
-        raise HTTPException(503, "OPS release control is unavailable")
+def _split_command(run, action, params):
     if not re.fullmatch("[a-f0-9]{32}", run):
         raise HTTPException(404, "Unknown run")
-    try:
-        response = httpx.post(f"{endpoint.rstrip('/')}/api/research/runs/{run}/{action}",
-                              params={"approve_isolated": str(approve_isolated).lower()},
-                              headers={"X-Control-Token": token}, timeout=25, trust_env=False)
-        reply = response.json()
-    except (httpx.HTTPError, ValueError):
-        raise HTTPException(503, "OPS release control is unavailable") from None
-    if not isinstance(reply, dict):
-        raise HTTPException(503, "OPS release control is unavailable")
-    if response.status_code in (404, 409):
-        raise HTTPException(response.status_code, reply.get("detail", "Release could not be applied"))
-    if response.status_code != 200:
-        raise HTTPException(503, "OPS release control is unavailable")
-    return reply
+    return split_client.command(f"/runs/{run}/{action}", params=params)
 
 
 def evidence_router(require_operator):
@@ -96,6 +79,11 @@ def evidence_router(require_operator):
                 release["handoff_route"] = handoffs.route_for(db, run_id)
             if version := (release["manifest"] or {}).get("graph_world_version"):
                 release["graph"] = scene_summary(run_id, version)
+            if split_sync.enabled() and release["manifest"]:
+                remote = split_client.operator("evidence", {"run": run_id})
+                release["handoff_route"] = remote.pop("handoff_route")
+                remote["generation"] = evidence(lab, run_id)["generation"]
+                return {**remote, "release": release}
             return {
                 **evidence(lab, run_id),
                 "capture": lab.capture_status(run_id),
@@ -109,6 +97,8 @@ def evidence_router(require_operator):
     @router.put("/api/evidence/runs/{run_id}/handoff-policy")
     def change_handoff_policy(run_id: str, body: HandoffPolicy, request: Request):
         json_only(request)
+        if split_sync.enabled():
+            return split_client.operator("handoff", {"run": run_id, "route": body.route})
         lab = current_lab()
         try:
             with lab.connect() as db:
@@ -121,6 +111,8 @@ def evidence_router(require_operator):
 
     @router.get("/api/evidence/runs/{run_id}/chains")
     def evidence_chains(run_id: str):
+        if split_sync.enabled():
+            return split_client.operator("chains", {"run": run_id})["chains"]
         try:
             return observed_chains(current_lab(), run_id)
         except KeyError as exc:
@@ -138,7 +130,7 @@ def evidence_router(require_operator):
                        approve_isolated: bool = False):
         json_only(request)
         if split_sync.enabled():
-            return _split_release(run_id, action, approve_isolated)
+            return _split_command(run_id, action, {"approve_isolated": str(approve_isolated).lower()})
         lab = current_lab()
         try:
             if action == "activate":
@@ -154,6 +146,9 @@ def evidence_router(require_operator):
                       publication: str | None = Query(default=None, pattern=r"^[0-9a-f]{32}$"),
                       target: Literal["web", "ssh", "mysql", "llm"] | None = None):
         json_only(request)
+        if split_sync.enabled():
+            params = {key: value for key, value in {"publication": publication, "target": target}.items() if value}
+            return _split_command(run_id, "split-binding", params)
         try:
             return issue(current_lab(), run_id, publication, target=target)
         except KeyError as exc:

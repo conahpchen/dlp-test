@@ -169,7 +169,7 @@ class ResearchLab:
         ).fetchall()
         for run, session, resource, token, version in legacy:
             credential_id = hashlib.sha256(token.encode()).hexdigest()
-            receipt = db.execute("SELECT unixepoch(sent_at) FROM lure_response_receipts WHERE token_hash=?",
+            receipt = db.execute("SELECT CAST(strftime('%s',sent_at) AS INTEGER) FROM lure_response_receipts WHERE token_hash=?",
                                  (credential_id,)).fetchone()
             start = receipt[0] if receipt and receipt[0] is not None else int(time())
             db.execute('INSERT OR IGNORE INTO canary_credentials VALUES (?,?,?,?,?,?,?,?,NULL)',
@@ -321,14 +321,13 @@ class ResearchLab:
                 raise ValueError("Automatic service capability approval changed")
             approve_isolated = bool(requested & {"isolated_http", "isolated_mysql"})
         split = split_sync.enabled()
-        if split and (not plan.get("publication_required")
-                      or requests_for(plan["scene"]) & {"isolated_http", "isolated_mysql"}):
-            raise ValueError("This scene requires a capability outside the dual-host pilot")
+        if split and not plan.get("publication_required"):
+            raise ValueError("Dual-host release requires a committed DWS graph")
         publication, version = (self._publish_scene(plan) if plan.get("publication_required") else (None, None))
         runtime_plan = dict(plan, graph_world_version=version) if publication else plan
         try:
             manifest = prepare_release(runtime_plan, probe=(lambda: True) if split else None,
-                                       approve_isolated=approve_isolated)
+                                       approve_isolated=approve_isolated, provision=not split)
         except ReleasePreparationError as exc:
             with self.connect() as db:
                 db.execute("INSERT INTO release_preparations(run,status,detail) VALUES (?,'rejected',?)",
@@ -339,10 +338,12 @@ class ResearchLab:
             manifest.update(publication_id=publication, graph_world_version=version)
         if split:
             from research.artifacts import scene_summary
+            from research.split_world import await_version
 
             graph = scene_summary(run, version)
             if graph is None:
                 raise ValueError("Published scene projection is unavailable")
+            await_version(self, plan["world_version"])
             split_sync.dispatch(self, previous=previous[0] if previous else None, revision_before=revision,
                                 action="activate", run=run, projection=split_sync.bundle(plan, manifest, graph))
             return dict(active_run=run, entry=f'/decoy/{run}/index')
@@ -394,9 +395,15 @@ class ResearchLab:
         raise ValueError("DWS graph publication is not ready")
 
     def _retire_isolated(self, run):
+        from research import split_sync
         from research.isolated_mysql import RuntimeUnavailable
         from research.service_planner import isolated_runtime
 
+        if split_sync.enabled():
+            try:
+                return split_sync.request("POST", "/v1/runtime/" + run + "/retire") == {"retired": True}
+            except ValueError:
+                return False
         with self.connect() as db:
             active = db.execute("SELECT value FROM settings WHERE key='active_run'").fetchone()
             if active and active[0] == run:

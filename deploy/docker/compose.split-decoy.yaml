@@ -1,7 +1,10 @@
 # Standalone Compose project on the separately stored decoy host.
 x-observation: &observation
   HONEYNET_SPLIT_OUTBOX: /state/split/events.sqlite
-  RESEARCH_AUTOMATIC_DECOYS: "0"
+  RESEARCH_AUTOMATIC_DECOYS: ${RESEARCH_AUTOMATIC_DECOYS:-0}
+  HONEYNET_FLOW_STATE_FILE: /state/runtime/flow-evidence.sqlite
+  HONEYNET_FLOW_INTERFACE: ${HONEYNET_FLOW_INTERFACE:-}
+  HONEYNET_FLOW_HMAC_KEY: ${HONEYNET_FLOW_HMAC_KEY:-}
 
 x-spool: &spool
   type: volume
@@ -17,7 +20,8 @@ services:
     environment:
       <<: *observation
       HONEYNET_DWS_WRITER: "0"
-      RESEARCH_ASYNC_ADAPTATION: "0"
+      HONEYNET_SPLIT_WORLD_MIRROR: "1"
+      RESEARCH_ASYNC_ADAPTATION: "1"
   edge:
     extends: {file: compose.yaml, service: edge}
   mysql:
@@ -29,11 +33,15 @@ services:
   cowrie:
     extends: {file: compose.yaml, service: cowrie}
     environment:
-      RESEARCH_AUTOMATIC_DECOYS: "0"
+      RESEARCH_AUTOMATIC_DECOYS: ${RESEARCH_AUTOMATIC_DECOYS:-0}
   bridge:
     extends: {file: compose.yaml, service: bridge}
     environment: *observation
     volumes: [*spool]
+  employees:
+    extends: {file: compose.yaml, service: employees}
+  tools:
+    extends: {file: compose.yaml, service: tools}
   split-api:
     image: dlp-honeynet-app:local
     pull_policy: never
@@ -50,6 +58,12 @@ services:
     environment:
       <<: *observation
       RESEARCH_STATE_FILE: /state/runtime/research.sqlite
+      BUSINESS_STATE_FILE: /state/runtime/world.sqlite
+      HONEYNET_SPLIT_WORLD_MIRROR: "1"
+      HONEYNET_COWRIE_EXPORT: /state/cowrie/world.sqlite
+      HONEYNET_ALERTS_FILE: /state/runtime/alerts.sqlite
+      HONEYNET_EMPLOYEE_ACTIVITY_FILE: /state/runtime/employees.sqlite
+      HONEYNET_LATENCY_FILE: /state/runtime/http.sqlite
       HONEYNET_VISITOR_HEALTH_HOST: visitor
       HONEYNET_VISITOR_HEALTH_PORT: "8080"
       HONEYNET_MYSQL_HEALTH_HOST: mysql
@@ -60,6 +74,10 @@ services:
         target: /state/runtime
         volume: {subpath: runtime}
       - *spool
+      - type: volume
+        source: state
+        target: /state/cowrie
+        volume: {subpath: cowrie}
       - type: bind
         source: ${HONEYNET_SPLIT_SERVER_TLS_DIR:?configure the decoy server certificates}
         target: /split-tls

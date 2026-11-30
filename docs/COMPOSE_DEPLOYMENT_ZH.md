@@ -164,4 +164,44 @@ docker compose -p honeynet-ops --env-file /etc/honeynet/ops.env \
 
 OPS 发布场景时，蜜罐机检查准备情况，OPS 收到切换回执后更新本地激活记录。同步中断后可以继续访问已发布场景，蜜罐机继续缓存事件，连接恢复后按顺序补拉。Dashboard 的「部署与运行 → 蜜罐主机事件」展示已回传数据。当前同步队列保留事件，联调期间监控磁盘空间。必须保留蜜罐主机的事件队列卷及其流标识，使用空卷替换时 OPS 会拒绝接续原游标。
 
-现有双机版本覆盖通过校验的场景文档、模拟 HTTP 路由及已有模拟 MySQL 的依赖检查。会话触发的模型任务跨机回传、DWS 基础世界变更同步、L3 独立实例发布、既有库迁移，以及目标 CVM 的安全组和恢复验收仍需完成。两机使用各自的空环境进行本节联调，生产验收按完整功能要求执行。
+### 启用自动生成与其他服务
+
+在两台机器各自的环境文件中设置 `RESEARCH_AUTOMATIC_DECOYS=1`。模型地址、模型名和模型密钥只填在 OPS 环境文件。私网同步通道上传有限的行为分类和场景引用，OPS 完成模型调用与 DWS 校验，再把生成结果送回原访客会话。Dashboard 的「场景发布」处理激活和回滚，「会话证据」显示生成结果，「证据处置」需要运营账号提交、审核账号批准。
+
+OPS 的已审批公开知识文档和数据库目录图自动同步到蜜罐机。审批私有图后，在「场景发布」给对应场景签发版本票据，选择使用方入口。蜜罐主机使用本地版本映射保留已有会话的视图。公开投影和 Cowrie 的终端目录从同一个蜜罐本地持久化点提交。
+
+需要合成员工时，在蜜罐机命令上追加 `-f deploy/docker/compose.employees.yaml --profile employees`，并配置该文件所需的合成凭据和已验证的 Cowrie 主机公钥。需要预热池时，追加 `-f deploy/docker/compose.split-warm.yaml`，启用 `--profile warm-http` 或 `--profile warm-mysql`，同时将对应的 `HONEYNET_WARM_HTTP` 或 `HONEYNET_WARM_MYSQL` 设为 1。
+
+### L3 独立实例
+
+L3 仅在专门配置了主机运行器的蜜罐机上启用。运行器所在的账户使用专用 rootless Docker daemon，预先拉取配置中指定的固定摘要 Nginx 或 MySQL 镜像。运行器只提供 Unix socket，L3 实例使用 Docker 的 `network=none`，由蜜罐侧检查协议是否就绪。Docker 管理接口仅授权给主机运行器。
+
+从与 Compose 相同的仓库版本使用 Python 3.12 安装依赖，用蜜罐主机的专用运行账户启动运行器。将 `HONEYNET_L3_STATE_DIR` 指向长度较短的私有目录，给 `HONEYNET_L3_HTTP_IMAGE` 和 `HONEYNET_L3_MYSQL_IMAGE` 填写已批准的镜像摘要。控制 socket 放在独立目录并只授权运行器与私网同步服务访问。
+
+```bash
+python -m uvicorn research.split_runtime:app \
+  --uds /run/honeynet-l3/runtime.sock --no-proxy-headers --no-access-log
+```
+
+在蜜罐环境文件设置 `HONEYNET_SPLIT_RUNTIME_DIR=/run/honeynet-l3`，再给蜜罐的 Compose 启动命令追加 `-f deploy/docker/compose.split-runtime.yaml`。在 Dashboard 单独审批需要 L3 的场景，或在 OPS 环境按需设置 `RESEARCH_AUTO_SERVICE_CAPABILITIES`。控制面在蜜罐机完成启动和协议检查后才切换场景。
+
+### 成对备份与恢复
+
+停写后分别备份两台主机。OPS 备份其 `/state/runtime`。蜜罐端同时备份 `/state/runtime`、`/state/cowrie/world.sqlite`、`/state/split/events.sqlite` 以及启用时的 Kafka 队列。TLS 私钥、模型密钥和运维配置另由受控配置存储恢复。以下命令可通过各自 Compose 的 `tools backup` 容器执行，或在能访问这些路径的部署环境运行。
+
+```bash
+# OPS
+python -m deploy.state_backup snapshot --state /state/runtime --destination /backup/ops
+
+# 蜜罐机。启用 Kafka 时额外传入 --kafka-spool /state/kafka/events.sqlite
+python -m deploy.state_backup snapshot --state /state/runtime \
+  --cowrie /state/cowrie/world.sqlite --split-spool /state/split/events.sqlite \
+  --destination /backup/decoy
+
+# 在能同时读取两份备份的运维环境校验配对
+python -m deploy.state_backup verify-pair --ops /backup/ops --decoy /backup/decoy
+python -m deploy.state_backup restore --bundle /backup/ops --destination /restore/ops
+python -m deploy.state_backup restore --bundle /backup/decoy --destination /restore/decoy
+```
+
+将各自的 `state` 目录恢复到对应主机的 `/state/runtime`，蜜罐端将 `cowrie`、`split` 和已备份的 `kafka` 放回各自子目录。恢复后检查发布版本、OPS 回传游标和目标 Kafka Broker 连通性。正式上线还需在目标 Rocky Linux 9 CVM 上执行安全组与备份恢复验证。

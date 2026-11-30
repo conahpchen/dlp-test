@@ -1,0 +1,11 @@
+# Add on the decoy host when its dedicated L3 runtime helper is enabled.
+services:
+  split-api:
+    environment:
+      HONEYNET_SPLIT_L3_SOCKET: /split-l3/runtime.sock
+    volumes:
+      - type: bind
+        source: ${HONEYNET_SPLIT_RUNTIME_DIR:?configure the private L3 control socket directory}
+        target: /split-l3
+        read_only: true
+        bind: {create_host_path: false, selinux: Z}

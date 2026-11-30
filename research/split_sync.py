@@ -21,6 +21,8 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS split_pending (slot INTEGER PRIMARY KEY CHECK(slot=1), command TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS split_preparations (op TEXT PRIMARY KEY, command TEXT, committed INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS split_graphs (run TEXT PRIMARY KEY, payload TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS split_runtime_cleanup (run TEXT PRIMARY KEY, plan TEXT NOT NULL,"
+    " retire_after INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS split_received (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS split_cursor (slot INTEGER PRIMARY KEY CHECK(slot=1), seq INTEGER NOT NULL,"
     " stream TEXT NOT NULL)",
@@ -63,7 +65,8 @@ def remote():
 
 def request(method, path, payload=None):
     try:
-        with remote() as client, client.stream(method, path, json=payload) as response:
+        timeout = httpx.Timeout(160 if path == "/v1/prepare" else 12, connect=5)
+        with remote() as client, client.stream(method, path, json=payload, timeout=timeout) as response:
             response.raise_for_status()
             answer = bytearray()
             for data in response.iter_bytes():
@@ -132,7 +135,13 @@ def resume(lab):
         return
     command = json.loads(row[0])
     op = operation(command)
-    reply = request("POST", "/v1/commit/" + op)
+    try:
+        reply = request("POST", "/v1/commit/" + op)
+    except ValueError:
+        projection = command["projection"]
+        if projection and projection["manifest"]["new_processes"]:
+            request("POST", "/v1/prepare", command)
+        raise
     if reply != {"op": op, "active_run": command["run"]}:
         raise ValueError("Decoy release acknowledgement did not match")
     with lab.connect() as db:
@@ -155,10 +164,15 @@ def resume(lab):
 def health(run):
     reply = request("GET", "/v1/release-health/" + run)
     if (not isinstance(reply, dict) or not isinstance(reply.get("failed"), list)
-            or not all(failure in ("knowledge_documents", "http_routes", "mysql_catalog")
+            or not all(failure in ("knowledge_documents", "http_routes", "mysql_catalog",
+                                   "isolated_instance", "isolated_http")
                        for failure in reply["failed"])):
         raise ValueError("Invalid decoy health response")
     return reply
+
+
+def clean_runtimes(_lab):
+    request("POST", "/v1/runtime-cleanup")
 
 
 def remember_health(lab, run, result):

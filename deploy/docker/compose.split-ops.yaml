@@ -11,14 +11,17 @@ x-ops-env: &ops-env
 services:
   init-state:
     extends: {file: compose.yaml, service: init-state}
+  tools:
+    extends: {file: compose.yaml, service: tools}
   control:
     extends: {file: compose.yaml, service: control}
     environment:
       <<: *ops-env
       HONEYNET_DWS_WRITER: "1"
+      HONEYNET_SPLIT_WORLD_MIRROR: "1"
       HONEYNET_CONTROL_TOKEN: ${HONEYNET_CONTROL_TOKEN:?configure the OPS control token}
-      RESEARCH_AUTOMATIC_DECOYS: "0"
-      RESEARCH_ASYNC_ADAPTATION: "0"
+      RESEARCH_AUTOMATIC_DECOYS: ${RESEARCH_AUTOMATIC_DECOYS:-0}
+      RESEARCH_ASYNC_ADAPTATION: "1"
     volumes:
       - type: bind
         source: ${HONEYNET_SPLIT_CLIENT_TLS_DIR:?configure the OPS client certificates}

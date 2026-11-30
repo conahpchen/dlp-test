@@ -165,7 +165,7 @@ def matches(path, sessions):
         direct = (" UNION ALL SELECT session,interface,signature,observed FROM direct_observations"
                   if "direct_observations" in tables else "")
         rows = db.execute(
-            "WITH sockets AS NOT MATERIALIZED (SELECT session,interface,signature,observed "
+            "WITH sockets AS (SELECT session,interface,signature,observed "
             f"FROM socket_observations{direct}) "
             "SELECT DISTINCT s.session,f.flow_id,f.interface,f.started,f.ended,f.packets,f.bytes "
             "FROM sockets s JOIN vpc_flows f ON s.interface=f.interface AND s.signature=f.signature "

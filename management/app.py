@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-from audit.alerts import read_alerts
+from research.split_monitoring import alerts as read_alerts, snapshot as decoy_monitoring
 from audit.http_latency import samples
 from business.atomic_state import read
 from business.storage import location
@@ -112,7 +112,8 @@ def runtime():
         events_by_entry = dict(Counter(event["entry"] for event in events))
         unique_sessions = len({(event["entry"], event["session"]) for event in events})
         canary = research_metrics()
-    http_samples = samples()
+    observed = decoy_monitoring()
+    http_samples = observed["latency"] if observed else samples()
     durations = sorted(duration for _, duration in http_samples)
     private = set(state.get("private_versions", ()))
     hosts = []

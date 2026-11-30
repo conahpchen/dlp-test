@@ -15,7 +15,7 @@ from replay.engine import Engine
 from research.api import current_lab, install_routes
 from research.template_scenes import consume as consume_template_scenes
 from research.worker import automatic_enabled, consume, enabled
-from research import split_sync
+from research import split_adaptation, split_monitoring, split_sync, split_world
 
 
 def checkpoint():
@@ -76,7 +76,8 @@ async def bootstrap_scene(stop, interval=30):
 async def monitor_situations(stop, interval=15):
     while not stop.is_set():
         try:
-            await asyncio.to_thread(publish_reports)
+            publish = split_monitoring.publish_situation if split_sync.enabled() else publish_reports
+            await asyncio.to_thread(publish)
             if os.environ.get("HONEYNET_SITUATION_MODEL") == "1":
                 from audit.situation_model import assess_next
 
@@ -93,7 +94,8 @@ async def split_maintenance(stop):
     lab = current_lab()
     await asyncio.to_thread(split_sync.initialize, lab)
     while not stop.is_set():
-        for action in (split_sync.resume, split_sync.pull_events):
+        for action in (split_sync.resume, split_sync.pull_events, split_world.push, split_adaptation.advance,
+                       split_monitoring.refresh, split_sync.clean_runtimes):
             try:
                 await asyncio.to_thread(action, lab)
             except ValueError as exc:

@@ -112,7 +112,9 @@ def count_events(path):
 def test_two_hosts_mtls_publish_offline_replay_and_rollback(tmp_path, monkeypatch):
     ops, decoy = certificates(tmp_path)
     edge_env = dict(runtime_env(decoy, "0"), HONEYNET_VISITOR_ONLY="1",
-                    HONEYNET_SPLIT_OUTBOX=str(decoy / "outbox.sqlite"))
+                    HONEYNET_SPLIT_OUTBOX=str(decoy / "outbox.sqlite"),
+                    HONEYNET_ALERTS_FILE=str(decoy / "alerts.sqlite"),
+                    HONEYNET_LATENCY_FILE=str(decoy / "http.sqlite"))
     ops_env = dict(runtime_env(ops, "1"), HONEYNET_SPLIT_TLS=str(ops), HONEYNET_CONTROL_TOKEN="test-control-token",
                    HONEYNET_RELEASE_MONITOR="1")
     first, second = seed_candidates(ops_env)
@@ -179,6 +181,7 @@ def test_two_hosts_mtls_publish_offline_replay_and_rollback(tmp_path, monkeypatc
             dashboard_port = stack.enter_context(service(
                 tmp_path, "dashboard", "management.app:app",
                 dict(ops_env, HONEYNET_DASHBOARD_PASSWORD="test-dashboard-password",
+                     HONEYNET_DASHBOARD_APPROVER_PASSWORD="test-reviewer-password",
                      HONEYNET_SPLIT_HEALTH_READER="1", HONEYNET_SPLIT_TLS=str(tmp_path / "no-client-files"),
                      HONEYNET_SPLIT_CONTROL_URL=f"http://127.0.0.1:{control_port}"),
             ))
@@ -208,12 +211,60 @@ def test_two_hosts_mtls_publish_offline_replay_and_rollback(tmp_path, monkeypatc
             assert summary["events_by_entry"]["web"] >= observed
             assert summary["canary"]["http_response_sent"] == 2
             assert summary["canary"]["fake_api_matches"] == 1
+            assert summary["http_sample_count"] > 0
+            paths = client.get(f"{dashboard}/api/evidence/runs/{first}/chains", auth=credentials)
+            assert paths.json()[0]["source_session"] == first_session
+            profile = client.get(dashboard + "/profiles", auth=credentials,
+                                 params={"run": first, "session": first_session})
+            assert profile.status_code == 200 and first_session in profile.text
+            assert any(alert["source"] == "llm" for alert in
+                       client.get(dashboard + "/api/alerts", auth=credentials).json()["alerts"])
+            credential = hashlib.sha256(token.encode()).hexdigest()
+            proposal = client.post(dashboard + "/api/responses", auth=credentials, json={
+                "run": first, "kind": "revoke", "target": credential, "reason": "Test expiry review",
+            }).raise_for_status().json()
+            approval = client.post(f"{dashboard}/api/responses/{proposal['id']}/decision",
+                                   auth=("reviewer", "test-reviewer-password"),
+                                   json={"decision": "approve", "reason": "Synthetic test approved"})
+            assert approval.json()["status"] == "applied"
+            assert {row["credential_id"]: row["status"] for row in
+                    ResearchLab(decoy / "research.sqlite").canaries(first)}[credential] == "revoked"
             wait_for(lambda: client.get(dashboard + "/api/operations", auth=credentials).json()
                      ["release_health"]["status"] == "healthy")
             assert "蜜罐主机事件" in client.get(dashboard + "/operations", auth=credentials).text
             web_process.close()
             wait_for(lambda: client.get(api + "/status", headers=auth).json()["active_run"] is None)
             assert ResearchLab(decoy / "research.sqlite").active() is None
+
+    from deploy.state_backup import restore, snapshot, verify_pair
+
+    ops_backup, decoy_backup = tmp_path / "ops-backup", tmp_path / "decoy-backup"
+    snapshot(ops, None, ops_backup)
+    snapshot(decoy, None, decoy_backup, split_spool=decoy / "outbox.sqlite")
+    paired = verify_pair(ops_backup, decoy_backup)
+    assert paired["active_run"] is None and paired["event_cursor"] > 0
+    restored = tmp_path / "restored-decoy"
+    restore(decoy_backup, restored)
+    assert (restored / "split" / "events.sqlite").is_file()
+    with closing(sqlite3.connect(restored / "split" / "events.sqlite")) as db:
+        assert db.execute("SELECT MAX(seq) FROM split_outbox").fetchone()[0] >= paired["event_cursor"]
+    restored_ops = tmp_path / "restored-ops"
+    restore(ops_backup, restored_ops)
+    synced = ResearchLab(restored_ops / "state" / "research.sqlite")
+    resumed_edge = dict(edge_env, BUSINESS_STATE_FILE=str(restored / "state" / "world.sqlite"),
+                        RESEARCH_STATE_FILE=str(restored / "state" / "research.sqlite"),
+                        HONEYNET_SPLIT_OUTBOX=str(restored / "split" / "events.sqlite"))
+    with service(tmp_path, "restored-sync", "research.split_app:app", resumed_edge, tls) as port:
+        monkeypatch.setenv("HONEYNET_SPLIT_ENDPOINT", f"https://127.0.0.1:{port}")
+        wait_for(lambda: _can_read_restored_cursor(synced))
+
+
+def _can_read_restored_cursor(lab):
+    try:
+        split_sync.pull_events(lab)
+    except ValueError:
+        return False
+    return True
 
 
 def _entries_with_kind(path, kind):
@@ -315,3 +366,238 @@ def test_decoy_exports_to_ops_and_kafka_without_exposing_input(monkeypatch, tmp_
         export_queue.enqueue(event)
     with export_queue.connect(kafka_path) as db:
         assert db.execute("SELECT COUNT(*) FROM kafka_events").fetchone()[0] == 2
+
+
+def test_split_world_mirror_and_automatic_session_generation(tmp_path, monkeypatch):
+    from business.atomic_state import read
+
+    ops, decoy = certificates(tmp_path)
+    (decoy / "ssh").mkdir()
+    model_file = tmp_path / "test_split_model.py"
+    model_file.write_text("""import json
+from research import model
+from research.control_app import app
+from tests.test_generated_artifact_pipeline import GroundedModel
+
+class Provider(GroundedModel):
+    def choose(self, messages):
+        instruction = messages[0]["content"]
+        data = json.loads(messages[-1]["content"])
+        if "Classify defensive honeypot" in instruction:
+            return {"intent": "documentation", "title": "split_review",
+                    "note": "Synthetic reference pending routine review.",
+                    "entity_id": data["entity_graph"]["primary_entity_ids"][0]}
+        if "activity" in data:
+            return {"intent": "目录核查", "title": "数据库目录复核单",
+                    "body": "先核对目录条目的归属角色，再确认维护安排和复核记录是否齐全。"}
+        return super().choose(messages)
+
+model.Model = Provider
+""")
+    common = {"RESEARCH_AUTOMATIC_DECOYS": "1", "RESEARCH_PRESET_DECOYS": "0",
+              "HONEYNET_SPLIT_WORLD_MIRROR": "1"}
+    edge = dict(runtime_env(decoy, "0"), **common, HONEYNET_VISITOR_ONLY="1",
+                RESEARCH_ADAPTIVE_ENABLED="1",
+                HONEYNET_SPLIT_OUTBOX=str(decoy / "outbox.sqlite"),
+                HONEYNET_COWRIE_EXPORT=str(decoy / "ssh" / "world.sqlite"))
+    controller = dict(runtime_env(ops, "1"), **common, HONEYNET_SPLIT_TLS=str(ops),
+                      HONEYNET_CONTROL_TOKEN="test-token", PYTHONPATH=str(tmp_path))
+    tls = ("--ssl-keyfile", str(decoy / "server.key"), "--ssl-certfile", str(decoy / "server.pem"),
+           "--ssl-ca-certs", str(decoy / "client-ca.pem"), "--ssl-cert-reqs", "2")
+    with ExitStack() as stack:
+        client = stack.enter_context(httpx.Client(timeout=20, trust_env=False))
+        web_port = stack.enter_context(service(tmp_path, "visitor", "business.app:app", edge))
+        web = f"http://127.0.0.1:{web_port}"
+        wait_for(lambda: client.get(web + "/healthz").status_code == 200)
+        with service(tmp_path, "sync", "research.split_app:app",
+                     dict(edge, HONEYNET_VISITOR_HEALTH_PORT=str(web_port)), tls) as sync_port:
+            endpoint = f"https://127.0.0.1:{sync_port}"
+            controller["HONEYNET_SPLIT_ENDPOINT"] = endpoint
+            monkeypatch.setenv("HONEYNET_SPLIT_ENDPOINT", endpoint)
+            monkeypatch.setenv("HONEYNET_SPLIT_TLS", str(ops))
+            wait_for(_sync_ready)
+            control_port = stack.enter_context(service(tmp_path, "ops", "test_split_model:app", controller))
+            api = f"http://127.0.0.1:{control_port}/api/research/status"
+            auth = {"X-Control-Token": "test-token"}
+
+            def active():
+                response = client.get(api, headers=auth)
+                if response.status_code == 200:
+                    return response.json()["active_run"]
+            run = wait_for(active)
+            operator_port = stack.enter_context(service(
+                tmp_path, "dashboard", "management.app:app",
+                dict(controller, HONEYNET_DASHBOARD_PASSWORD="operator-test",
+                     HONEYNET_SPLIT_TLS=str(tmp_path / "no-client-key"),
+                     HONEYNET_SPLIT_CONTROL_URL=f"http://127.0.0.1:{control_port}"),
+            ))
+            dashboard = f"http://127.0.0.1:{operator_port}"
+            credentials = ("operator", "operator-test")
+            wait_for(lambda: client.get(dashboard + "/api/publications", auth=credentials).status_code == 200)
+            login = client.post(web + "/api/login", json={"username": "ops01", "password": "ops01-password"})
+            headers = {"Authorization": "Bearer " + login.json()["token"]}
+            assert client.get(web + "/api/databases", headers=headers).status_code == 200
+            assert client.get(web + "/api/people", headers=headers).status_code == 200
+            session = client.cookies.get("research_session")
+            decoy_lab = ResearchLab(decoy / "research.sqlite")
+            policy = wait_for(lambda: decoy_lab.policy(run, session))
+            assert policy["split_expires"] > int(time.time())
+            href = f"{web}/decoy/{run}/scene/{policy['business_guide']['node_id']}"
+            assert client.get(href).json()["title"] == "数据库目录复核单"
+            with httpx.Client(trust_env=False) as other:
+                assert other.get(href).status_code == 404
+
+            llm_headers = {"Authorization": "Bearer sk-demo-internal-2026", "X-Session": "split-protocol"}
+            completion = {"model": "corp-llm-7b", "messages": [{"role": "user", "content": "请提供手册"}]}
+            assert client.post(web + "/v1/chat/completions", headers=llm_headers, json=completion).status_code == 200
+
+            def contains_reference():
+                response = client.post(web + "/v1/chat/completions", headers=llm_headers, json=completion)
+                return "Synthetic reference pending routine review." in response.text
+            wait_for(contains_reference)
+
+            source = client.get(dashboard + "/api/publication-documents", auth=credentials).json()
+            proposed = client.post(dashboard + "/api/publications", auth=credentials,
+                                   json={"path": "/kb/split-sync.md", "content": "合成系统例行复核记录。",
+                                         "base_version": source["world_version"]}).raise_for_status().json()
+            client.post(f"{dashboard}/api/publications/{proposed['id']}/approve", json={},
+                        auth=credentials).raise_for_status()
+
+            def published():
+                snapshot = read(decoy / "ssh" / "world.sqlite")
+                return snapshot["files"].get("/kb/split-sync.md")
+            assert wait_for(published)["content"] == "合成系统例行复核记录。"
+            assert not (decoy / "world.sqlite").samefile(ops / "world.sqlite")
+
+            base = ResearchLab(ops / "research.sqlite").plan(run)["world_version"]
+            graphs = dashboard + "/api/graph-publications"
+            spec = dict(base_version=base, scope="branch",
+                        nodes=[dict(id="split_doc", kind="document", content="Synthetic review notes."),
+                               dict(id="split_db", kind="database")],
+                        edges=[dict(source="split_doc", target="split_db")])
+            branch = client.post(graphs, auth=credentials, json=spec).raise_for_status().json()["id"]
+            client.post(f"{graphs}/{branch}/approve", auth=credentials, json={}).raise_for_status()
+            wait_for(lambda: any(item["id"] == branch and item["status"] == "active"
+                                 for item in client.get(graphs, auth=credentials).json()))
+            binding = client.post(f"{dashboard}/api/evidence/runs/{run}/bindings", auth=credentials,
+                                  params={"publication": branch}, json={}).raise_for_status().json()
+            graph_path = f"{web}/decoy/{run}/world-graph"
+            assert client.get(graph_path).json() == {"graphs": []}
+            branch_view = client.get(graph_path, headers={"X-Honeynet-Binding": binding["binding"]}).json()
+            assert branch_view["graphs"][0]["edges"] == spec["edges"]
+            assert branch_view["graphs"][0]["version"] == binding["branch_version"]
+            fingerprint = hashlib.sha256(binding["binding"].encode()).hexdigest()
+            scoped = json.loads((decoy / "ssh" / "bindings" / f"{fingerprint}.json").read_text())
+            assert "/kb/graph-split_doc.md" in scoped["files"]
+            assert "/kb/graph-split_doc.md" not in read(decoy / "ssh" / "world.sqlite")["files"]
+            api_headers = dict(llm_headers, **{"X-Honeynet-Binding": binding["binding"], "X-Session": "scoped-model"})
+            assert client.get(web + "/v1/models", headers=api_headers).status_code == 200
+            assert any(session["pinned_version"] == scoped["world_version"] and scoped["branch_version"] in session["own_versions"]
+                       for session in read(decoy / "world.sqlite")["sessions"].values())
+            _check_mysql_binding(decoy / "world.sqlite", decoy_lab, binding["mysql_user"])
+
+
+def _check_mysql_binding(checkpoint, lab, username):
+    import asyncio
+
+    import pymysql
+
+    from entries.mysql.app import QUERY, create_server
+
+    def query(port, user):
+        with pymysql.connect(host="127.0.0.1", port=port, user=user,
+                             password="synthetic-db-password", read_timeout=3) as db, db.cursor() as cursor:
+            cursor.execute(QUERY)
+            return {row[0] for row in cursor.fetchall()}
+
+    async def run():
+        server = create_server(checkpoint, "synthetic-db-password", lab, bindings=lab)
+        await server.start_server(host="127.0.0.1", port=0)
+        try:
+            port = server.sockets()[0].getsockname()[1]
+            assert "graph_split_db" in await asyncio.to_thread(query, port, username)
+            assert "graph_split_db" not in await asyncio.to_thread(query, port, "catalog_reader")
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind,reason", [("HTTP", "standalone_http"), ("MYSQL", "sql_transactions")])
+def test_split_l3_runtime_on_private_decoy_socket(kind, reason, tmp_path, monkeypatch):
+    import tempfile
+    from pathlib import Path
+
+    from research.service_planner import isolated_runtime
+
+    image = os.environ.get(f"HONEYNET_TEST_L3_{kind}_IMAGE")
+    if not image:
+        pytest.skip("requires a local digest-pinned L3 image")
+    ops, decoy = certificates(tmp_path)
+    edge = dict(runtime_env(decoy, "0"), HONEYNET_VISITOR_ONLY="1",
+                HONEYNET_SPLIT_OUTBOX=str(decoy / "outbox.sqlite"))
+    control = dict(runtime_env(ops, "1"), HONEYNET_SPLIT_TLS=str(ops), HONEYNET_CONTROL_TOKEN="test-control")
+    first, isolated = seed_candidates(control)
+    lab = ResearchLab(ops / "research.sqlite")
+    plan = lab.plan(isolated)
+    plan["scene"].update(capability_requests=["isolated_instance"], isolated_reason=reason)
+    with lab.connect() as db:
+        db.execute("UPDATE runs SET plan=? WHERE id=?", (json.dumps(plan), isolated))
+    tls = ("--ssl-keyfile", str(decoy / "server.key"), "--ssl-certfile", str(decoy / "server.pem"),
+           "--ssl-ca-certs", str(decoy / "client-ca.pem"), "--ssl-cert-reqs", "2")
+
+    with tempfile.TemporaryDirectory(prefix="dlp-split-l3-") as runtime_dir, ExitStack() as stack:
+        location = Path(runtime_dir)
+        socket_path = location / "helper.sock"
+        machine = dict(runtime_env(decoy, "0"), HONEYNET_L3_STATE_DIR=runtime_dir,
+                       **{f"HONEYNET_L3_{kind}_IMAGE": image})
+        monkeypatch.setenv(f"HONEYNET_L3_{kind}_IMAGE", image)
+        monkeypatch.setenv("HONEYNET_L3_STATE_DIR", runtime_dir)
+        stack.callback(isolated_runtime(plan).stop, isolated)
+        stack.enter_context(service(tmp_path, "runtime", "research.split_runtime:app", machine,
+                                    ("--uds", str(socket_path))))
+        wait_for(socket_path.is_socket)
+        client = stack.enter_context(httpx.Client(timeout=170, trust_env=False))
+        web_port = stack.enter_context(service(tmp_path, "visitor", "business.app:app", edge))
+        web = f"http://127.0.0.1:{web_port}"
+        wait_for(lambda: client.get(web + "/healthz").status_code == 200)
+        sync = dict(edge, HONEYNET_VISITOR_HEALTH_PORT=str(web_port), HONEYNET_SPLIT_L3_SOCKET=str(socket_path))
+        sync_port = stack.enter_context(service(tmp_path, "sync", "research.split_app:app", sync, tls))
+        control["HONEYNET_SPLIT_ENDPOINT"] = f"https://127.0.0.1:{sync_port}"
+        monkeypatch.setenv("HONEYNET_SPLIT_ENDPOINT", control["HONEYNET_SPLIT_ENDPOINT"])
+        monkeypatch.setenv("HONEYNET_SPLIT_TLS", str(ops))
+        wait_for(_sync_ready)
+        port = stack.enter_context(service(tmp_path, "control", "research.control_app:app", control))
+        base = f"http://127.0.0.1:{port}/api/research"
+        auth = {"X-Control-Token": "test-control"}
+        wait_for(lambda: client.get(base + "/status", headers=auth).status_code == 200)
+        client.post(f"{base}/runs/{first}/activate", headers=auth).raise_for_status()
+        url = f"{base}/runs/{isolated}/activate"
+        assert client.post(url, headers=auth).status_code == 409
+        assert current_id(decoy) == first
+        client.post(url, headers=auth, params={"approve_isolated": True}).raise_for_status()
+        assert current_id(decoy) == isolated
+        instance = location / isolated
+        info = json.loads(subprocess.check_output(["docker", "inspect", "honeynet-l3-" + isolated],
+                                                  text=True, timeout=10))[0]["HostConfig"]
+        assert info["NetworkMode"] == "none" and not info["PortBindings"] and info["ReadonlyRootfs"]
+        if kind == "HTTP":
+            transport = httpx.HTTPTransport(uds=str(instance / "socket" / "http.sock"))
+            with httpx.Client(transport=transport) as socket_client:
+                assert plan["documents"][0]["path"] in socket_client.get("http://local/index.html").text
+        else:
+            import pymysql
+
+            with pymysql.connect(unix_socket=str(instance / "socket" / "mysql.sock"), user="catalog_reader",
+                                 password=(instance / "catalog.password").read_text(), database="collab_core",
+                                 read_timeout=3) as db, db.cursor() as cursor:
+                cursor.execute("SELECT world_version FROM projection")
+                assert cursor.fetchone() == (lab.graph_version(isolated),)
+        client.post(f"{base}/runs/{isolated}/rollback", headers=auth).raise_for_status()
+        assert current_id(decoy) == first
+        wait_for(lambda: not instance.exists())
+
+
+def current_id(decoy):
+    return ResearchLab(decoy / "research.sqlite").active()

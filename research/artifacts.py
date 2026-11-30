@@ -191,6 +191,8 @@ def live_policy(db, row, *, refresh=False):
     if row is None:
         return {}
     policy = json.loads(row[0])
+    if policy.get("split_expires") and policy["split_expires"] <= int(time()):
+        return {}
     if version := policy.get("dws_version"):
         now = int(time())
         release = db.execute("SELECT expires,status FROM generated_releases "
@@ -251,7 +253,7 @@ def apply_next(lab, engine, checkpoint):
         row = db.execute("SELECT g.id,g.kind,g.subject,g.revision,g.world_id,g.base,g.payload,g.expires "
                          "FROM generated_releases g LEFT JOIN publication_retry r "
                          "ON r.lane='generated' AND r.job=g.id WHERE g.status='pending' "
-                         "AND COALESCE(r.retry_at,0)<=unixepoch() ORDER BY g.rowid LIMIT 1").fetchone()
+                         "AND COALESCE(r.retry_at,0)<=CAST(strftime('%s','now') AS INTEGER) ORDER BY g.rowid LIMIT 1").fetchone()
     if row is None:
         return
     try:

@@ -39,6 +39,12 @@ def enqueue_locked(db, run, session):
     if db.execute("SELECT count(*) FROM adaptation_jobs").fetchone()[0] >= MAX_PENDING:
         return False
     db.execute("INSERT INTO adaptation_jobs(run,session) VALUES (?,?)", (run, session))
+    if os.environ.get("HONEYNET_SPLIT_OUTBOX"):
+        from research.split_adaptation import initialize
+
+        initialize(db)
+        db.execute("INSERT OR REPLACE INTO split_web_jobs VALUES (?,?,?)",
+                   (run, session, secrets.token_hex(16)))
     return True
 
 

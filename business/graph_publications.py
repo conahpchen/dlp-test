@@ -201,7 +201,7 @@ def apply_next(engine, checkpoint):
         found = db.execute("SELECT p.id FROM graph_proposals p LEFT JOIN publication_retry r "
                            "ON r.lane='graph' AND r.job=p.id "
                            "WHERE p.status IN ('approved','withdraw_pending') "
-                           "AND COALESCE(r.retry_at,0)<=unixepoch() ORDER BY p.rowid LIMIT 1").fetchone()
+                           "AND COALESCE(r.retry_at,0)<=CAST(strftime('%s','now') AS INTEGER) ORDER BY p.rowid LIMIT 1").fetchone()
         row = _row(db, found[0]) if found else None
     if row is None:
         return

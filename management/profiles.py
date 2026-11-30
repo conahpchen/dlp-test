@@ -10,6 +10,7 @@ from audit.flow_evidence import matches
 from dws.ids import CROCKFORD
 from management.layout import esc, metric, page, table
 from research.registration import evidence
+from research import split_sync
 
 
 ENTRIES = {"web": "Web", "ssh": "SSH", "mysql": "MySQL", "llm": "模拟 AI API"}
@@ -140,8 +141,15 @@ def profile_page(lab, runs, selected_run, requested_session, chains_for):
     if not selected_run:
         return page("/profiles", "攻击者画像", description, '<p class="empty">暂无可查看的场景。</p>')
 
-    data = evidence(lab, selected_run, include_registrations=False, include_agent_assessments=True)
-    paths = chains_for(selected_run)
+    local = evidence(lab, selected_run, include_registrations=False, include_agent_assessments=True)
+    remote = None
+    if split_sync.enabled() and lab.graph_version(selected_run):
+        from management import split_client
+
+        remote = split_client.operator("profile", {"run": selected_run})
+        remote["generation"] = local["generation"]
+    data = remote or local
+    paths = remote["chains"] if remote else chains_for(selected_run)
     entries = {}
     for row in reversed(data["timeline"]):
         entries.setdefault(row["session"], set()).add(row["entry"])
@@ -174,7 +182,7 @@ def profile_page(lab, runs, selected_run, requested_session, chains_for):
     generation = [row for row in data["generation"] if row["session"] == session]
     hits = [(path, hit) for path in paths for hit in path["uses"]
             if session in (path["source_session"], hit["session"])]
-    flows = _network_rows(session)
+    flows = remote["flows"].get(session, []) if remote else _network_rows(session)
     protocols = ' / '.join(ENTRIES.get(entry, entry) for entry in sorted(entries[session]))
     prefixes = sorted({row["source_network"] for row in timeline
                        if row["source_network"] and row["source_network"] != "unknown"})

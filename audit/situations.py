@@ -35,10 +35,7 @@ def _has(db, table):
     ).fetchone() is not None
 
 
-def publish_reports(now=None):
-    destination = os.environ.get("HONEYNET_SITUATION_REPORT_FILE")
-    if not destination:
-        return 0
+def collect(now=None):
     now = int(time.time()) if now is None else now
     start, stop = _stamp(now - WINDOW), _stamp(now + 1)
     snapshot = {"generated_at": _stamp(now), "window_start": start,
@@ -74,6 +71,16 @@ def publish_reports(now=None):
                 f"GROUP BY c.deployment_id,{root} HAVING targets>=2 "
                 "ORDER BY MAX(u.id) DESC LIMIT 100", (start, stop),
             ).fetchall()
+    return {"snapshot": snapshot, "triggers": triggers}
+
+
+def publish_reports(now=None, *, observation=None):
+    destination = os.environ.get("HONEYNET_SITUATION_REPORT_FILE")
+    if not destination:
+        return 0
+    now = int(time.time()) if now is None else now
+    observation = collect(now) if observation is None else observation
+    snapshot, triggers = observation["snapshot"], observation["triggers"]
     candidates = [(f"period:{now // WINDOW}", dict(snapshot, kind="hourly"))]
     candidates.extend((f"cross:{key}", dict(snapshot, kind="cross_protocol", run=run, target_count=targets))
                       for run, key, targets in triggers)
