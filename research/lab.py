@@ -656,6 +656,9 @@ class ResearchLab:
                      verdict=None, dws_version=plan['world_version'], world_id=plan['world_id'],
                      evidence_ref=f"research://{plan['run_id']}/{count + 1}", correlation_id=plan['run_id'])
         db.execute('INSERT INTO events(run,payload) VALUES (?,?)', (plan['run_id'], json.dumps(event)))
+        from audit.export_queue import capture
+
+        capture(event)
         return event
 
     @staticmethod
@@ -823,8 +826,17 @@ class ResearchLab:
 
     @staticmethod
     def _store_canary_use(db, credential_id, entry, session):
-        db.execute('INSERT OR IGNORE INTO lure_uses(token_hash,entry,session) VALUES (?,?,?)',
-                   (credential_id, entry, session))
+        inserted = db.execute('INSERT OR IGNORE INTO lure_uses(token_hash,entry,session) VALUES (?,?,?)',
+                              (credential_id, entry, session)).rowcount
+        from audit import export_queue
+
+        if inserted and export_queue.enabled():
+            record = db.execute('SELECT deployment_id,source_session,world_version FROM canary_credentials '
+                                'WHERE credential_id=?', (credential_id,)).fetchone()
+            if record:
+                run, source, version = record
+                export_queue.observation(entry, "canary.hit", session, version=version, correlation_id=run,
+                                         canary_id=credential_id[:32], source_session=source)
 
     def visit(self, run, resource, session, peer, agent, method='GET', *, require_receipt=False):
         from research.artifacts import live_policy

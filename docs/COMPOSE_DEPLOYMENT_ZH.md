@@ -33,6 +33,32 @@ docker compose --env-file deploy/docker/.env -f deploy/docker/compose.yaml ps
 - **合成员工**。提供合成员工凭据、Cowrie 账号文件及已核验的 SSH 主机公钥文件，启动时追加 `-f deploy/docker/compose.employees.yaml --profile employees`。Cowrie 账号和 SSH 主机公钥文件的变量名见该配置。
 - **数据发布**。DWS 发布 worker 随 Web 容器启动。场景激活时，控制面通过内部探测服务核验访客路由，发布状态和记录可在 Dashboard 的「场景发布」查看。此 Compose 配置提供固定的访客协议入口及其内置场景能力。
 
+### Kafka 日志导出
+
+追加 Kafka 配置后，Cowrie、Web、模拟 AI、MySQL 和 Canary 核验事件先写入持久卷，再由独立容器发往 Kafka。MySQL 记录查询类别、结果和会话，SSH 命令记录允许的动词。写入导出队列之前，系统剔除原始命令参数、SQL、对话正文、口令、凭据哈希与完整 Canary。Canary 的指纹可用于关联交付和后续命中。当前导出覆盖配置启用后的新事件。
+
+在仓库之外准备专用配置目录，例如 `/etc/honeynet/kafka`。其中的 `client.json` 由导出容器只读挂载，文件和证书只授权部署管理员及容器 UID 10001 读取。下例使用双向 TLS，证书文件路径为容器内路径。
+
+```json
+{
+  "bootstrap.servers": "broker-a.lab.example:9093,broker-b.lab.example:9093",
+  "security.protocol": "SSL",
+  "ssl.ca.location": "/kafka/ca.pem",
+  "ssl.certificate.location": "/kafka/client.pem",
+  "ssl.key.location": "/kafka/client.key"
+}
+```
+
+公司 Kafka 使用 `SASL_SSL` 时，在该文件配置集群要求的 `sasl.mechanism`、账号和密码，以及验证 Broker 所需的 CA。为生产者配置目标 Topic 的写入权限及 Kafka 幂等发布所需权限。Topic 由 Kafka 管理员预先创建，默认 `honeynet.events.v1`。
+
+```bash
+export HONEYNET_KAFKA_CONFIG_DIR=/etc/honeynet/kafka
+docker compose --env-file deploy/docker/.env \
+  -f deploy/docker/compose.yaml -f deploy/docker/compose.kafka.yaml up -d --build --wait
+```
+
+Kafka 按会话分区，消费者按 `event_id` 幂等处理。Kafka 未确认的消息保留在本地队列，恢复后补发。进程可能在 Broker 确认后、更新本地状态前退出，消费者仍须去重。生产者在有新确认时清理七天前的已发送记录。断网积压占用状态卷空间，运维需对磁盘与导出日志设告警。本地磁盘不可写时，Cowrie 通过保留读取水位重试。Web、模拟 AI、MySQL 继续响应业务并记录本地审计写入失败。
+
 ### 预置蜜饵
 
 基础 Compose 默认开启 `RESEARCH_PRESET_DECOYS=1`。访客在短时间内连续查看 Web 知识库、资产或数据库目录时，界面会提供当前会话可见的相关资料。在 SSH 连续查看配置或日志后，同一模拟终端可看到 `/etc/maintenance-reference.conf` 或 `/var/log/maintenance-reference.log`。预置文件和网页内容使用会话对应的 DWS 事实，并在该次投放期间保持稳定。

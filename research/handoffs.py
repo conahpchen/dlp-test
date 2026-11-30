@@ -105,14 +105,13 @@ def prove(lab, db, parent, entry, session, *, allow_root=False, ssh_material=Non
     if depth and db.execute("SELECT 1 FROM lure_uses WHERE token_hash=? AND session<>?",
                             (parent, session)).fetchone():
         return False, None
-    db.execute("INSERT OR IGNORE INTO lure_uses(token_hash,entry,session) VALUES (?,?,?)",
-               (parent, entry, session))
-    use = db.execute("SELECT id FROM lure_uses WHERE token_hash=? AND entry=? AND session=?",
-                     (parent, entry, session)).fetchone()[0]
     run = credential["deployment_id"]
     route = _locked_route(db, root, run)
     if depth >= len(route) or entry != route[depth]:
         raise ValueError("Canary path and credential scope disagree")
+    lab._store_canary_use(db, parent, entry, session)
+    use = db.execute("SELECT id FROM lure_uses WHERE token_hash=? AND entry=? AND session=?",
+                     (parent, entry, session)).fetchone()[0]
     if depth == len(route) - 1:
         return True, None
     old = db.execute("SELECT id,parent_use,target_entry,token FROM canary_handoffs WHERE parent_id=? AND source_entry=?",
