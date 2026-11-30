@@ -32,7 +32,7 @@ class ResearchLab:
             CREATE TABLE IF NOT EXISTS protocol_decoys (
                 key TEXT PRIMARY KEY, entry TEXT NOT NULL, history TEXT NOT NULL, expires INTEGER NOT NULL,
                 revision INTEGER NOT NULL DEFAULT 1, processed INTEGER NOT NULL DEFAULT 0,
-                leased_until INTEGER NOT NULL DEFAULT 0, payload TEXT);
+                leased_until INTEGER NOT NULL DEFAULT 0, payload TEXT, world_version INTEGER);
             CREATE TABLE IF NOT EXISTS template_revisions (
                 template_id TEXT NOT NULL, revision INTEGER NOT NULL, name TEXT NOT NULL,
                 variant TEXT NOT NULL, goal TEXT NOT NULL,
@@ -143,6 +143,16 @@ class ResearchLab:
             for name, sql_type in (("stage", "TEXT"), ("started_at", "INTEGER"), ("updated_at", "INTEGER")):
                 if name not in columns:
                     db.execute(f"ALTER TABLE template_scene_jobs ADD COLUMN {name} {sql_type}")
+            from research.presets import SCHEMA as preset_schema
+
+            db.execute(preset_schema)
+            from research.warm_pool import SCHEMA as pool_schema
+
+            for statement in pool_schema:
+                db.execute(statement)
+            protocol_columns = {row[1] for row in db.execute("PRAGMA table_info(protocol_decoys)")}
+            if "world_version" not in protocol_columns:
+                db.execute("ALTER TABLE protocol_decoys ADD COLUMN world_version INTEGER")
             publication_retry.init(db)
             self._migrate_canaries(db)
         self.path.chmod(0o600)

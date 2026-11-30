@@ -25,17 +25,21 @@ def enabled():
 
 def enqueue(lab, run, session):
     with lab.connect() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS adaptation_jobs ("
-                   "run TEXT NOT NULL, session TEXT NOT NULL, lease TEXT, leased_until INTEGER, "
-                   "revision INTEGER NOT NULL DEFAULT 1, "
-                   "PRIMARY KEY(run,session))")
-        if db.execute("UPDATE adaptation_jobs SET revision=revision+1 WHERE run=? AND session=?",
-                      (run, session)).rowcount:
-            return True
-        if db.execute("SELECT count(*) FROM adaptation_jobs").fetchone()[0] >= MAX_PENDING:
-            return False
-        db.execute("INSERT INTO adaptation_jobs(run,session) VALUES (?,?)", (run, session))
+        return enqueue_locked(db, run, session)
+
+
+def enqueue_locked(db, run, session):
+    db.execute("CREATE TABLE IF NOT EXISTS adaptation_jobs ("
+               "run TEXT NOT NULL, session TEXT NOT NULL, lease TEXT, leased_until INTEGER, "
+               "revision INTEGER NOT NULL DEFAULT 1, "
+               "PRIMARY KEY(run,session))")
+    if db.execute("UPDATE adaptation_jobs SET revision=revision+1 WHERE run=? AND session=?",
+                  (run, session)).rowcount:
         return True
+    if db.execute("SELECT count(*) FROM adaptation_jobs").fetchone()[0] >= MAX_PENDING:
+        return False
+    db.execute("INSERT INTO adaptation_jobs(run,session) VALUES (?,?)", (run, session))
+    return True
 
 
 def process_one(lab, model):

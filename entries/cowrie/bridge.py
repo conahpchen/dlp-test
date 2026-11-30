@@ -158,6 +158,17 @@ def main(argv=None) -> int:
                     and all(re.fullmatch(r"[a-f0-9]{64}", value) for value in (parent, child))):
                 ssh_receipt(lab, args.node, session, parent, child)
             return
+        if record.get("eventid") == "cowrie.session.preset":
+            from research import presets
+            from research.worker import automatic_enabled
+
+            if (lab and presets.enabled() and isinstance(record.get("session"), str)
+                    and record["session"] not in employee_sessions):
+                try:
+                    presets.record_ssh(lab, record, generate=automatic_enabled())
+                except sqlite3.Error:
+                    print("bridge: preset observation unavailable", file=sys.stderr)
+            return
         if record.get("eventid") == "cowrie.session.policy_limit":
             key = json.dumps([args.node, record.get("session"), record.get("timestamp"), "session_ended"])
             record_alert("ssh", "session_ended", hashlib.sha256(key.encode()).hexdigest())
@@ -201,11 +212,12 @@ def main(argv=None) -> int:
                 except sqlite3.Error:
                     print("bridge: Canary evidence store unavailable", file=sys.stderr)
         if lab and not employee and event["what"]["kind"] == "ssh.command":
+            from research.presets import enabled as presets_enabled
             from research.protocol_decoys import observe, ssh_activity
             from research.worker import automatic_enabled
 
             session = record.get("session")
-            if automatic_enabled() and isinstance(session, str) and session:
+            if automatic_enabled() and not presets_enabled() and isinstance(session, str) and session:
                 try:
                     observe(lab, "ssh", session, ssh_activity(record.get("input")))
                 except sqlite3.Error:

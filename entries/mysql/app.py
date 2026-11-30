@@ -20,13 +20,14 @@ from business.atomic_state import read
 from business.storage import location
 from dws.ids import entity_uuid, ulid_now
 from entries.ingress_limits import BurstBudget, configured_limit, socket_peer
-from research import handoffs
+from research import handoffs, presets, protocol_decoys, warm_mysql, warm_pool
 from research.bindings import MYSQL_PREFIX, resolve
 from research.lab import MYSQL_CANARY_ID_LENGTH, MYSQL_CANARY_PREFIX
 
 HOST = "db01"
 QUERY = "select name, engine from collab_core.catalog"
 HANDOFF_QUERY = "select next_hop from collab_core.handoff"
+SHOW_TABLES = {"show tables", "show tables from collab_core"}
 transport_session = ContextVar("mysql_transport_session")
 restricted_grant = ContextVar("mysql_restricted_grant", default=None)
 delivery = ContextVar("mysql_delivery", default=None)
@@ -164,6 +165,9 @@ class CatalogSession(Session):
         self.checkpoint = checkpoint
         self.bindings = bindings
         self.query_budget = BurstBudget(configured_limit("HONEYNET_MYSQL_QUERIES_PER_10S"))
+        self.catalog_observations = set()
+        self.preset_subject = None
+        self.opened_preset = False
         self.load()
 
     def load(self, binding=None):
@@ -196,6 +200,7 @@ class CatalogSession(Session):
             if payload["type"] == "database" and data.get("host") == HOST and not data.get("graph_retired"):
                 self.rows.append((data["name"], data["engine"]))
         self.rows.sort()
+        self.projection_version = overlay or self.world_version
 
     async def init(self, connection):
         await super().init(connection)
@@ -206,6 +211,56 @@ class CatalogSession(Session):
             binding = await asyncio.to_thread(resolve, self.bindings, self.username.removeprefix(MYSQL_PREFIX),
                                               entry="mysql")
             await asyncio.to_thread(self.load, binding)
+
+    async def close(self):
+        if self.opened_preset and warm_pool.enabled("mysql"):
+            try:
+                await asyncio.to_thread(warm_mysql.release, self.bindings, transport_session.get())
+            except sqlite3.Error:
+                pass  # The bounded lease is reclaimed even when the state store is busy.
+        await super().close()
+
+    async def observe_catalog(self, activity):
+        from research.worker import automatic_enabled
+
+        if not self.bindings or service_secret("mysql", self.username):
+            return None
+        session = transport_session.get()
+        generate = automatic_enabled()
+        try:
+            if presets.enabled():
+                if self.preset_subject is not None:
+                    if self.opened_preset:
+                        await asyncio.to_thread(presets.continue_mysql, self.bindings, session, activity,
+                                                generate=generate, base_version=self.world_version)
+                elif any(name == "collab_core" for name, _ in self.rows):
+                    self.catalog_observations.add(activity)
+                    if len(self.catalog_observations) == 2 and await asyncio.to_thread(
+                        presets.offer_mysql, self.bindings, session, "collab_core", self.projection_version,
+                        presets._now(),
+                    ):
+                        self.preset_subject = "collab_core"
+            elif generate and activity == "list_catalog":
+                await asyncio.to_thread(protocol_decoys.observe, self.bindings, "mysql", session, activity)
+                return await asyncio.to_thread(protocol_decoys.available, self.bindings, "mysql", session)
+        except sqlite3.Error:
+            pass
+        return None
+
+    async def read_preset(self):
+        session = transport_session.get()
+        row = await asyncio.to_thread(warm_mysql.query, self.bindings, session, self.preset_subject,
+                                      self.projection_version)
+        self.opened_preset = True
+        rows = [row]
+        try:
+            await asyncio.to_thread(presets.open_mysql, self.bindings, session)
+            released = await asyncio.to_thread(protocol_decoys.available, self.bindings, "mysql", session)
+            if released and released.get("base_world_version") == self.world_version and released.get("dws_version"):
+                rows.append((released["title"], released["note"], released["dws_version"]))
+        except sqlite3.Error:
+            pass
+        return rows, warm_mysql.REFERENCE_COLUMNS
 
     async def handle_query(self, sql, attrs):
         if not self.username:
@@ -231,23 +286,20 @@ class CatalogSession(Session):
         if grant or self.username.startswith(MYSQL_CANARY_PREFIX):
             raise MysqlError("Statement is outside the supported verification subset")
         if statement == QUERY:
-            from research.worker import automatic_enabled
-
-            if self.bindings and automatic_enabled() and not service_secret("mysql", self.username):
-                from research.protocol_decoys import available, observe
-
-                if not hasattr(self, "decoy_session"):
-                    self.decoy_session = transport_session.get()
-                try:
-                    decoy = await asyncio.to_thread(available, self.bindings, "mysql", self.decoy_session)
-                    await asyncio.to_thread(observe, self.bindings, "mysql", self.decoy_session, "list_catalog")
-                    if decoy:
-                        name = "reference_" + decoy["title"].replace("-", "_")
-                        if all(row[0] != name for row in self.rows):
-                            return [*self.rows, (name, "MySQL")], ["name", "engine"]
-                except sqlite3.Error:
-                    pass
+            decoy = await self.observe_catalog("list_catalog")
+            if decoy:
+                name = "reference_" + decoy["title"].replace("-", "_")
+                if all(row[0] != name for row in self.rows):
+                    return [*self.rows, (name, "MySQL")], ["name", "engine"]
             return self.rows, ["name", "engine"]
+        if statement in SHOW_TABLES:
+            await self.observe_catalog("describe_schema")
+            visible = [("catalog",)]
+            if self.preset_subject is not None:
+                visible.append((warm_mysql.REFERENCE_TABLE,))
+            return visible, ["Tables_in_collab_core"]
+        if statement == warm_mysql.REFERENCE_QUERY and self.preset_subject is not None:
+            return await self.read_preset()
         if statement == "select 1":
             return [(1,)], ["1"]
         raise MysqlError("Statement is outside the supported catalog subset")

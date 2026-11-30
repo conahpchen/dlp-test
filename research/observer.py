@@ -3,24 +3,28 @@ import hashlib
 import os
 import re
 import secrets
+import sqlite3
 import time
 
 from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 
 from audit.flow_evidence import observe_http
+from research import presets
 from research.bindings import HEADER, resolve
 from research.lab import PROBES
 from research.worker import automatic_enabled, enabled as async_adaptation, enqueue
 
 
-def install_observer(app, lab_provider, *, allow_model):
+def install_observer(app, lab_provider, engine_provider, *, allow_model):
     @app.middleware('http')
     async def observe_business(request, call_next):
         path = request.url.path
         # Control tools never become attacker evidence; decoy routes collect themselves.
-        if path.startswith(('/api/research', '/decoy/', '/v1/')) or path in ('/api/events', '/api/events/ingest', '/healthz'):
+        if path.startswith(('/api/research', '/decoy/', '/v1/')) or path in ('/api/events', '/api/events/ingest', '/healthz', '/_preset-service/authorize'):
             return await call_next(request)
+        preset_request = presets.enabled() and request.method == "GET" and path in presets.WEB_TOPICS
+        started_ms = int(time.time() * 1000)
         lab = lab_provider()
         session = request.cookies.get('research_session', '')
         if not re.fullmatch('[a-f0-9]{32}', session):
@@ -37,11 +41,11 @@ def install_observer(app, lab_provider, *, allow_model):
                 return JSONResponse({'error': '会话已绑定'}, status_code=409)
         else:
             run = await run_in_threadpool(lab.active_for, session)
-        if not run:
+        if not run and not preset_request:
             return await call_next(request)
         from research.inputs import capture
         visitor_input = await capture(request)
-        policy = await run_in_threadpool(lab.policy, run, session)
+        policy = await run_in_threadpool(lab.policy, run, session) if run else {}
         start = time.monotonic()
         if explicit_entry:
             response = RedirectResponse(f'/decoy/{run}/index', status_code=307)
@@ -60,7 +64,21 @@ def install_observer(app, lab_provider, *, allow_model):
         await run_in_threadpool(observe_http, 'web', session, request)
         peer = request.client.host if request.client else 'unknown'
         agent = request.headers.get('user-agent', '')[:256]
-        if await run_in_threadpool(lab.observe, run, session, peer, agent, what):
+        recorded = run and await run_in_threadpool(lab.observe, run, session, peer, agent, what)
+        if preset_request and response.status_code == 200:
+            try:
+                world = (await run_in_threadpool(engine_provider)).world
+                offer = await run_in_threadpool(
+                    presets.observe_web, lab, world, session, run, path, started_ms,
+                    generate=bool(recorded) and async_adaptation() and
+                    os.environ.get("RESEARCH_ADAPTIVE_ENABLED", "1") == "1",
+                )
+                if offer:
+                    response.headers["Link"] = f'<{offer}>; rel="related"'
+                    response.headers["Cache-Control"] = "private, no-store"
+            except (OSError, KeyError, sqlite3.Error, ValueError):
+                pass  # Preset storage is optional for the original visitor response.
+        if recorded and not preset_request:
             if path not in ('/', '/ui') and allow_model and os.environ.get('RESEARCH_ADAPTIVE_ENABLED', '1') == '1':
                 from research.controller import adapt
                 from research.model import Model

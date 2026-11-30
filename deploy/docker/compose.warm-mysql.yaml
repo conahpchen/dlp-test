@@ -1,0 +1,52 @@
+# Optional workers behind the existing synthetic MySQL listener.
+x-warm-mysql: &warm-mysql
+  image: dlp-honeynet-app:local
+  pull_policy: never
+  command: [warm-mysql]
+  network_mode: none
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 64m
+  cpus: 0.25
+  pids_limit: 16
+  restart: unless-stopped
+  depends_on:
+    init-state:
+      condition: service_completed_successfully
+  healthcheck:
+    test: [CMD, python, -c, "from pathlib import Path; from time import time; assert 0 <= time()*1000-int(Path('/worker/ready').read_bytes()) <= 5000"]
+    interval: 3s
+    timeout: 2s
+    retries: 4
+
+services:
+  mysql:
+    environment:
+      HONEYNET_WARM_MYSQL: "1"
+    volumes:
+      - type: volume
+        source: state
+        target: /state/warm-mysql
+        volume:
+          subpath: warm-mysql
+  dashboard:
+    environment:
+      HONEYNET_WARM_MYSQL: "1"
+  warm-mysql-a:
+    <<: *warm-mysql
+    volumes:
+      - type: volume
+        source: state
+        target: /worker
+        volume:
+          subpath: warm-mysql/slot-a
+  warm-mysql-b:
+    <<: *warm-mysql
+    volumes:
+      - type: volume
+        source: state
+        target: /worker
+        volume:
+          subpath: warm-mysql/slot-b
