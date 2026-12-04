@@ -1,0 +1,69 @@
+# Optional overlay on host A. Pair with compose.yaml or compose.split-ops.yaml.
+services:
+  external-init:
+    image: dlp-honeynet-app:local
+    pull_policy: never
+    user: "0:0"
+    entrypoint:
+      - python
+      - -c
+      - >-
+        import os; from pathlib import Path;
+        directory = Path('/external/state'); directory.mkdir(mode=0o700, exist_ok=True);
+        os.chown(directory, 10001, 10001)
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    volumes: [external-state:/external]
+  external-api:
+    image: dlp-honeynet-app:local
+    pull_policy: never
+    command: [external-api]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HONEYNET_EXTERNAL_STATE_FILE: /external/state/jobs.sqlite
+      HONEYNET_EXTERNAL_DEVICE_FILE: /external-devices/devices.json
+    volumes:
+      - external-state:/external
+      - type: bind
+        source: ${HONEYNET_EXTERNAL_TLS_DIR:?configure dedicated external API TLS keys}
+        target: /external-tls
+        read_only: true
+        bind: {create_host_path: false, selinux: Z}
+      - type: bind
+        source: ${HONEYNET_EXTERNAL_DEVICES_DIR:?configure approved external devices}
+        target: /external-devices
+        read_only: true
+        bind: {create_host_path: false, selinux: Z}
+    networks: [external-ingress]
+    ports:
+      - "${HONEYNET_EXTERNAL_PRIVATE_BIND:?configure the host A private bind address}:8445:8445"
+    depends_on:
+      external-init:
+        condition: service_completed_successfully
+  control:
+    environment:
+      HONEYNET_EXTERNAL_STATE_FILE: /external/state/jobs.sqlite
+    volumes: [external-state:/external]
+    depends_on:
+      external-init:
+        condition: service_completed_successfully
+  dashboard:
+    environment:
+      HONEYNET_EXTERNAL_STATE_FILE: /external/state/jobs.sqlite
+    volumes: [external-state:/external:ro]
+    depends_on:
+      external-init:
+        condition: service_completed_successfully
+
+networks:
+  external-ingress: {}
+
+volumes:
+  external-state: {}

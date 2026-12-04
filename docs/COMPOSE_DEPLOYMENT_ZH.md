@@ -1,5 +1,7 @@
 # Docker Compose 部署
 
+外部设备自动投放使用独立的私网 API 和本地执行器，见[外部设备行为触发与本机投放](EXTERNAL_DEVICE_DECOYS_ZH.md)。
+
 本手册用于在一台 Linux 主机上启动 Web/OA、模拟 AI API、模拟 MySQL、Cowrie SSH、DWS、控制面和 Dashboard。控制面和访客服务使用独立的容器网络。Dashboard 在宿主机上仅绑定回环地址，控制 API 仅在容器管理网监听。
 
 ## 1. 启动

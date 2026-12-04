@@ -20,6 +20,12 @@ case "${1:-}" in
     : "${HONEYNET_DASHBOARD_PASSWORD:?configure HONEYNET_DASHBOARD_PASSWORD}"
     exec python -m uvicorn management.app:app --host 0.0.0.0 --port 8082 --no-access-log
     ;;
+  external-api)
+    exec python -m uvicorn research.external_api:app --host 0.0.0.0 --port 8445 \
+      --no-access-log --no-proxy-headers --limit-concurrency 32 --timeout-keep-alive 5 \
+      --ssl-keyfile /external-tls/server.key \
+      --ssl-certfile /external-tls/server.pem --ssl-ca-certs /external-tls/client-ca.pem --ssl-cert-reqs 2
+    ;;
   mysql)
     : "${HONEYNET_MYSQL_PASSWORD:?configure HONEYNET_MYSQL_PASSWORD}"
     exec python -m deploy.harden.network entries.mysql.app
@@ -42,7 +48,7 @@ case "${1:-}" in
     exec python -m audit.flow_evidence "$@"
     ;;
   *)
-    printf '%s\n' 'Expected visitor, warm-http, warm-mysql, control, dashboard, mysql, bridge, employees, backup or flow-import.' >&2
+    printf '%s\n' 'Expected visitor, warm-http, warm-mysql, control, dashboard, external-api, mysql, bridge, employees, backup or flow-import.' >&2
     exit 2
     ;;
 esac

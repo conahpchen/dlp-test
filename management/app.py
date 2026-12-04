@@ -20,6 +20,7 @@ from business.atomic_state import read
 from business.storage import location
 from management.alerts import KINDS, SOURCES, alerts_router
 from management.evidence import evidence_router
+from management.external_decoys import external_router
 from management.layout import ROOT, metric, page, table
 from management.operations import operations_router
 from management.publications import publication_router
@@ -59,6 +60,7 @@ app.include_router(alerts_router(require_operator))
 app.include_router(template_router(require_operator))
 app.include_router(publication_router(require_operator))
 app.include_router(evidence_router(require_operator))
+app.include_router(external_router(require_operator))
 app.include_router(operations_router(require_operator))
 app.include_router(world_router(require_operator))
 app.include_router(situations_router(require_operator))

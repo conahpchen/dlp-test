@@ -13,6 +13,7 @@ NAV = (
                   ("/canary", "Canary 凭据", "◇"), ("/situations", "态势报告", "≋"),
                   ("/responses", "证据处置", "◈"))),
     ("环境与发布", (("/operations", "服务与运行", "▤"), ("/world", "DWS 世界", "◫"),
+                  ("/external-decoys", "外部设备投放", "⊞"),
                   ("/releases", "场景发布", "↗"), ("/templates", "场景模板", "▧"),
                   ("/publications", "数据发布", "▱"))),
 )

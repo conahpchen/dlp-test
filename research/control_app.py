@@ -131,6 +131,10 @@ async def lifespan(_app):
         tasks.append(asyncio.create_task(write_publications(stop)))
     if split_sync.enabled():
         tasks.append(asyncio.create_task(split_maintenance(stop)))
+    if os.environ.get("HONEYNET_EXTERNAL_STATE_FILE"):
+        from research.external_decoys import consume as consume_external
+
+        tasks.append(asyncio.create_task(consume_external(lambda: checkpoint()[0].world, stop)))
     if automatic_enabled():
         tasks.append(asyncio.create_task(bootstrap_scene(stop)))
     if enabled():
